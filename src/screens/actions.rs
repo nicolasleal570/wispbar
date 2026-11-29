@@ -9,6 +9,9 @@ fn action_glyph(label: &str, id: ActionId) -> &'static str {
     if matches!(id, ActionId::Delete | ActionId::ClearAll) {
         return "trash";
     }
+    if id == ActionId::Edit {
+        return "rename";
+    }
     let l = label.to_lowercase();
     if l.starts_with("paste") {
         "clipboard"

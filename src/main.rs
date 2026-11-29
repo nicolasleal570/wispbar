@@ -214,6 +214,7 @@ enum ActionId {
     CopyPath,
     Delete,
     ClearAll,
+    Edit,
 }
 
 fn glyph_item(id: &str, title: &str, subtitle: &str, m: Module, act: Act) -> Item {
@@ -299,6 +300,8 @@ struct Form {
     error: String,
     /// Which line the error belongs to: 0 name, 1 body or link, 2 keyword.
     error_field: usize,
+    /// The snippet or quicklink being changed; None while creating one.
+    editing: Option<String>,
 }
 
 struct App {
@@ -396,7 +399,7 @@ impl App {
             clipboard: arboard::Clipboard::new().ok(),
             tx,
             rx,
-            form: Form { name: String::new(), text: String::new(), keyword: String::new(), error: String::new(), error_field: 0 },
+            form: Form { name: String::new(), text: String::new(), keyword: String::new(), error: String::new(), error_field: 0, editing: None },
             arg: String::new(),
             shot,
             frame: 0,
@@ -520,7 +523,7 @@ impl App {
 
     fn go(&mut self, v: View) {
         if v == View::CreateSnippet || v == View::CreateQuicklink {
-            self.form = Form { name: String::new(), text: String::new(), keyword: String::new(), error: String::new(), error_field: 0 };
+            self.form = Form { name: String::new(), text: String::new(), keyword: String::new(), error: String::new(), error_field: 0, editing: None };
         }
         if v == View::Files {
             // keep the typed text: searching files from the root carries it over
@@ -835,11 +838,11 @@ impl App {
         // actions that finish the job hand the keyboard back to the app behind
         let terminal = match (&act, how) {
             (Act::Go(_) | Act::CreateNote | Act::Suggest(_) | Act::Settings, _) => false,
-            (_, ActionId::Delete | ActionId::ClearAll) => false,
+            (_, ActionId::Delete | ActionId::ClearAll | ActionId::Edit) => false,
             (Act::Note(_), ActionId::Primary) => false,
             _ => true,
         };
-        if !item.id.is_empty() && how != ActionId::Delete && how != ActionId::ClearAll {
+        if !item.id.is_empty() && !matches!(how, ActionId::Delete | ActionId::ClearAll | ActionId::Edit) {
             self.data.visit(&item.id);
             self.dirty = true;
         }
@@ -870,6 +873,23 @@ impl App {
                 self.sel = 0;
             }
             (Act::Win(i), _) => self.run_window(i),
+            (Act::Quicklink(id, _), ActionId::Edit) => {
+                let Some(l) = self.data.quicklinks.iter().find(|l| l.id == id).cloned() else { return };
+                self.actions_open = false;
+                self.go(View::CreateQuicklink);
+                self.form.name = l.name;
+                self.form.text = l.link;
+                self.form.editing = Some(id);
+            }
+            (Act::Snippet(id), ActionId::Edit) => {
+                let Some(s) = self.data.snippets.iter().find(|s| s.id == id).cloned() else { return };
+                self.actions_open = false;
+                self.go(View::CreateSnippet);
+                self.form.name = s.name;
+                self.form.text = s.text;
+                self.form.keyword = s.keyword;
+                self.form.editing = Some(id);
+            }
             (Act::Quicklink(id, arg), ActionId::Delete) => {
                 let _ = arg;
                 self.data.quicklinks.retain(|l| l.id != id);
@@ -992,7 +1012,7 @@ impl App {
             Act::Calc(_) => vec![("Copy Answer", "↵", Primary)],
             Act::Suggest(_) => vec![("Use Suggestion", "↵", Primary)],
             Act::Settings => vec![("Open Settings", "↵", Primary)],
-            Act::Quicklink(..) => vec![("Open Quicklink", "↵", Primary), ("Copy Link", "⌘↵", Secondary), ("Delete Quicklink", "⌃X", Delete)],
+            Act::Quicklink(..) => vec![("Open Quicklink", "↵", Primary), ("Copy Link", "⌘↵", Secondary), ("Edit Quicklink", "⌘E", Edit), ("Delete Quicklink", "⌃X", Delete)],
             Act::Clip(_) if !self.data.prefs.paste_on_return => vec![
                 ("Copy to Clipboard", "↵", Primary),
                 ("Paste to Active App", "⌘↵", Secondary),
@@ -1007,7 +1027,7 @@ impl App {
             ],
             Act::Emoji(_) => vec![("Paste Emoji", "↵", Primary), ("Copy Emoji", "⌘↵", Secondary)],
             Act::Note(_) => vec![("Open Note", "↵", Primary), ("Copy Note", "⌘↵", Secondary), ("Delete Note", "⌃X", Delete)],
-            Act::Snippet(_) => vec![("Paste Snippet", "↵", Primary), ("Copy Snippet", "⌘↵", Secondary), ("Delete Snippet", "⌃X", Delete)],
+            Act::Snippet(_) => vec![("Paste Snippet", "↵", Primary), ("Copy Snippet", "⌘↵", Secondary), ("Edit Snippet", "⌘E", Edit), ("Delete Snippet", "⌃X", Delete)],
         }
     }
 
@@ -1029,17 +1049,21 @@ impl App {
                 if f.text.chars().count() > 65_536 {
                     return fail(self, 1, "Snippet length limit exceeded".into());
                 }
-                if let Some(other) = self.data.snippets.iter().find(|s| !kw.is_empty() && s.keyword == kw) {
+                if let Some(other) = self.data.snippets.iter().find(|s| !kw.is_empty() && s.keyword == kw && Some(&s.id) != f.editing.as_ref()) {
                     let msg = format!("“{kw}” already expands “{}”", other.name);
                     return fail(self, 2, msg);
                 }
-                self.data.snippets.push(store::Snippet {
-                    id: store::new_id(),
-                    name: f.name.trim().into(),
-                    text: f.text.clone(),
-                    keyword: kw,
-                });
-                self.toast("Snippet created", true);
+                let (name, text) = (f.name.trim().to_string(), f.text.clone());
+                match f.editing.clone().and_then(|id| self.data.snippets.iter_mut().find(|s| s.id == id)) {
+                    Some(s) => {
+                        (s.name, s.text, s.keyword) = (name, text, kw);
+                        self.toast("Snippet saved", true);
+                    }
+                    None => {
+                        self.data.snippets.push(store::Snippet { id: store::new_id(), name, text, keyword: kw });
+                        self.toast("Snippet created", true);
+                    }
+                }
             }
             View::CreateQuicklink => {
                 if f.name.trim().is_empty() {
@@ -1048,8 +1072,17 @@ impl App {
                 if f.text.trim().is_empty() {
                     return fail(self, 1, "Add the link to open".into());
                 }
-                self.data.quicklinks.push(store::Quicklink { id: store::new_id(), name: f.name.trim().into(), link: f.text.trim().into() });
-                self.toast("Quicklink created", true);
+                let (name, link) = (f.name.trim().to_string(), f.text.trim().to_string());
+                match f.editing.clone().and_then(|id| self.data.quicklinks.iter_mut().find(|l| l.id == id)) {
+                    Some(l) => {
+                        (l.name, l.link) = (name, link);
+                        self.toast("Quicklink saved", true);
+                    }
+                    None => {
+                        self.data.quicklinks.push(store::Quicklink { id: store::new_id(), name, link });
+                        self.toast("Quicklink created", true);
+                    }
+                }
             }
             _ => return,
         }
@@ -1552,6 +1585,10 @@ impl App {
             }
             if consume(Key::X, Modifiers::CTRL | Modifiers::SHIFT) && matches!(it.act, Act::Clip(_)) {
                 self.run(&it, ActionId::ClearAll);
+                return;
+            }
+            if consume(Key::E, Modifiers::COMMAND) && self.actions_for(&it).iter().any(|a| a.2 == ActionId::Edit) {
+                self.run(&it, ActionId::Edit);
                 return;
             }
             if consume(Key::X, Modifiers::CTRL) && self.actions_for(&it).iter().any(|a| a.2 == ActionId::Delete) {
