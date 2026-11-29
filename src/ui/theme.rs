@@ -140,10 +140,43 @@ fn sf_static(weight: &str) -> Vec<String> {
     ]
 }
 
+/// SF Pro's weight-axis values for the weights the design uses.
+const WGHT_MEDIUM: f32 = 510.0;
+const WGHT_SEMIBOLD: f32 = 590.0;
+
+/// Makes a static font at one weight from a variable font (macOS's SFNS.ttf), in memory.
+/// egui draws a variable font only at its default weight, so Medium and Semibold are cut from the
+/// system font at start-up (about 20 ms each) instead of shipping font files with the app.
+fn instance_weight(bytes: &[u8], wght: f32) -> Result<Vec<u8>, String> {
+    use allsorts::binary::read::ReadScope;
+    use allsorts::font_data::FontData;
+    use allsorts::tables::variable_fonts::fvar::FvarTable;
+    use allsorts::tables::{Fixed, FontTableProvider};
+    use allsorts::tag;
+    let font = ReadScope::new(bytes).read::<FontData<'_>>().map_err(|e| e.to_string())?;
+    let provider = font.table_provider(0).map_err(|e| e.to_string())?;
+    let fvar_data = provider.read_table_data(tag::FVAR).map_err(|e| e.to_string())?;
+    let fvar = ReadScope::new(&fvar_data).read::<FvarTable<'_>>().map_err(|e| e.to_string())?;
+    let coords: Vec<Fixed> = fvar
+        .axes()
+        .map(|a| {
+            if a.axis_tag == tag::WGHT {
+                Fixed::from(wght.clamp(f32::from(a.min_value), f32::from(a.max_value)))
+            } else {
+                a.default_value
+            }
+        })
+        .collect();
+    let (out, _) = allsorts::variations::instance(&provider, &coords).map_err(|e| format!("{e:?}"))?;
+    // Make sure egui's rasteriser accepts the result before handing it over.
+    ab_glyph::FontRef::try_from_slice(&out).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
 /// Loads SF Pro, SF Mono and Apple Symbols and registers the Medium and Semibold families.
-/// egui renders a variable font at its default instance only, so Medium and Semibold need static
-/// weight files; when they are missing those families fall back to Regular. Returns one line saying
-/// what was loaded — printed at start-up so the phase-1 font test can be read from the terminal.
+/// Medium and Semibold come from installed static SF Pro files when present, otherwise they are cut
+/// from the system's variable font; if that fails they fall back to Regular. Returns one line saying
+/// what was loaded — printed at start-up so the font test can be read from the terminal.
 pub fn install_fonts(ctx: &egui::Context) -> String {
     let mut fonts = egui::FontDefinitions::default();
     let mut report = Vec::new();
@@ -157,6 +190,7 @@ pub fn install_fonts(ctx: &egui::Context) -> String {
         "/System/Library/Fonts/SFNS.ttf".into(),
         "/System/Library/Fonts/Helvetica.ttc".into(),
     ]);
+    let regular_bytes = regular.as_ref().map(|(_, b)| b.clone());
     let regular_name = match regular {
         Some((path, bytes)) => {
             add(&mut fonts, "sf", bytes);
@@ -172,15 +206,24 @@ pub fn install_fonts(ctx: &egui::Context) -> String {
         fonts.families.entry(FontFamily::Proportional).or_default().insert(0, n.into());
     }
 
-    for (weight, family) in [("Medium", FAMILY_MEDIUM), ("Semibold", FAMILY_SEMIBOLD)] {
+    for (weight, family, wght) in [("Medium", FAMILY_MEDIUM, WGHT_MEDIUM), ("Semibold", FAMILY_SEMIBOLD, WGHT_SEMIBOLD)] {
         let mut chain: Vec<String> = Vec::new();
+        let key = format!("sf-{}", weight.to_lowercase());
+        let label = weight.to_lowercase();
         if let Some((path, bytes)) = first_readable(&sf_static(weight)) {
-            let key = format!("sf-{}", weight.to_lowercase());
             add(&mut fonts, &key, bytes);
             chain.push(key);
-            report.push(format!("{}={path}", weight.to_lowercase()));
+            report.push(format!("{label}={path}"));
         } else {
-            report.push(format!("{}=falls back to regular", weight.to_lowercase()));
+            match regular_bytes.as_deref().map(|b| instance_weight(b, wght)) {
+                Some(Ok(bytes)) => {
+                    add(&mut fonts, &key, bytes);
+                    chain.push(key);
+                    report.push(format!("{label}=SFNS at wght {wght}"));
+                }
+                Some(Err(e)) => report.push(format!("{label}=falls back to regular ({e})")),
+                None => report.push(format!("{label}=falls back to regular")),
+            }
         }
         chain.extend(fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default());
         fonts.families.insert(FontFamily::Name(family.into()), chain);
