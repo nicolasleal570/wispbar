@@ -3,6 +3,7 @@
 //! quitting. The pasteboard is read directly so private copies can be skipped.
 
 use super::{HotkeyAction, Signal, PRIVATE_TYPES};
+use objc2_foundation::NSPoint;
 use eframe::egui;
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
@@ -13,48 +14,37 @@ use objc2_app_kit::{
     NSWindowCollectionBehavior,
 };
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Keeps the system-wide hotkeys registered for as long as it lives.
 pub struct Hotkeys {
-    _manager: GlobalHotKeyManager,
-    /// One line for the terminal: which hotkeys were registered.
-    pub report: String,
+    manager: GlobalHotKeyManager,
+    actions: Arc<Mutex<HashMap<u32, HotkeyAction>>>,
+    registered: Mutex<Vec<HotKey>>,
+}
+
+/// True while Settings or onboarding is on screen: ⌘Space then reports to the app instead of hiding.
+static PANEL_OPEN: AtomicBool = AtomicBool::new(false);
+/// Settings › General › Position.
+static UPPER_THIRD: AtomicBool = AtomicBool::new(true);
+
+pub fn set_panel_open(open: bool) {
+    PANEL_OPEN.store(open, Ordering::Relaxed);
+}
+
+pub fn set_upper_third(upper: bool) {
+    UPPER_THIRD.store(upper, Ordering::Relaxed);
 }
 
 impl Hotkeys {
-    /// Registers ⌘Space (show/hide), ⌥⌘V (clipboard) and ⌃⌘Space (emoji). Must run on the main thread.
+    /// Installs the handler. Shortcuts are registered with `apply`. Must run on the main thread.
     pub fn start(ctx: egui::Context, tx: Sender<Signal>) -> Option<Hotkeys> {
         let manager = GlobalHotKeyManager::new().ok()?;
-        let wanted: [(Option<Modifiers>, Code, HotkeyAction, &str); 3] = [
-            (Some(Modifiers::META), Code::Space, HotkeyAction::Toggle, "⌘Space"),
-            (Some(Modifiers::ALT | Modifiers::META), Code::KeyV, HotkeyAction::Open("clipboard"), "⌥⌘V"),
-            (Some(Modifiers::CONTROL | Modifiers::META), Code::Space, HotkeyAction::Open("emoji"), "⌃⌘Space"),
-        ];
-        let mut actions: HashMap<u32, HotkeyAction> = HashMap::new();
-        let mut report = vec![];
-        for (mods, code, action, name) in wanted {
-            let hk = HotKey::new(mods, code);
-            match manager.register(hk) {
-                Ok(()) => {
-                    actions.insert(hk.id(), action);
-                    report.push(format!("{name} ok"));
-                }
-                Err(e) => {
-                    report.push(format!("{name} failed ({e})"));
-                    // ⌘Space can be held by Spotlight; fall back to ⌥Space so the launcher stays reachable
-                    if action == HotkeyAction::Toggle {
-                        let alt = HotKey::new(Some(Modifiers::ALT), Code::Space);
-                        if manager.register(alt).is_ok() {
-                            actions.insert(alt.id(), HotkeyAction::Toggle);
-                            report.push("⌥Space ok (fallback)".into());
-                        }
-                    }
-                }
-            }
-        }
+        let actions: Arc<Mutex<HashMap<u32, HotkeyAction>>> = Arc::default();
+        let map = actions.clone();
         let tx = Mutex::new(tx);
         // Carbon delivers hotkeys on the main thread, so AppKit can be called right here — this works
         // even while the window is hidden and egui is not drawing frames.
@@ -62,8 +52,13 @@ impl Hotkeys {
             if e.state != HotKeyState::Pressed {
                 return;
             }
-            let Some(action) = actions.get(&e.id).copied() else { return };
+            let Some(action) = map.lock().ok().and_then(|m| m.get(&e.id).copied()) else { return };
             let signal = match action {
+                HotkeyAction::Window(i) => {
+                    std::thread::spawn(move || crate::winmgmt::run_from_hotkey(i));
+                    return;
+                }
+                HotkeyAction::Toggle if PANEL_OPEN.load(Ordering::Relaxed) => Signal::TogglePressed,
                 HotkeyAction::Toggle if is_active() => {
                     hide();
                     Signal::Hidden
@@ -82,7 +77,43 @@ impl Hotkeys {
             }
             ctx.request_repaint();
         }));
-        Some(Hotkeys { _manager: manager, report: format!("wispbar hotkeys: {}", report.join(", ")) })
+        Some(Hotkeys { manager, actions, registered: Mutex::new(vec![]) })
+    }
+
+    /// Replaces every registered shortcut with `bindings` (shortcut such as "alt+cmd+v", action).
+    /// Returns one line for the terminal and the shortcuts that could not be registered.
+    pub fn apply(&self, bindings: &[(String, HotkeyAction)]) -> (String, Vec<String>) {
+        let mut reg = self.registered.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = self.manager.unregister_all(&reg);
+        reg.clear();
+        let mut map = self.actions.lock().unwrap_or_else(|e| e.into_inner());
+        map.clear();
+        let mut ok = vec![];
+        let mut failed = vec![];
+        for (spec, action) in bindings {
+            let Ok(hk) = spec.parse::<HotKey>() else {
+                failed.push(spec.clone());
+                continue;
+            };
+            if self.manager.register(hk).is_ok() {
+                map.insert(hk.id(), *action);
+                reg.push(hk);
+                ok.push(spec.clone());
+            } else {
+                failed.push(spec.clone());
+            }
+        }
+        // the launcher must stay reachable: fall back to ⌥Space if its own shortcut failed
+        if !map.values().any(|a| *a == HotkeyAction::Toggle) {
+            let alt = HotKey::new(Some(Modifiers::ALT), Code::Space);
+            if self.manager.register(alt).is_ok() {
+                map.insert(alt.id(), HotkeyAction::Toggle);
+                reg.push(alt);
+                ok.push("alt+space (fallback)".into());
+            }
+        }
+        let report = format!("wispbar hotkeys: {} ok{}", ok.join(", "), if failed.is_empty() { String::new() } else { format!("; failed: {}", failed.join(", ")) });
+        (report, failed)
     }
 }
 
@@ -96,7 +127,7 @@ pub fn configure_window() -> bool {
     let _ = app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     window.setLevel(NSFloatingWindowLevel);
     window.setCollectionBehavior(NSWindowCollectionBehavior::CanJoinAllSpaces | NSWindowCollectionBehavior::FullScreenAuxiliary);
-    window.center();
+    place(&window, mtm);
     #[allow(deprecated)]
     app.activateIgnoringOtherApps(true);
     window.makeKeyAndOrderFront(None);
@@ -110,6 +141,22 @@ pub fn hide() {
     }
 }
 
+/// Puts the launcher on the screen in use: centred, or with its top a fifth of the way down.
+/// The top edge is what is placed, because the window grows downward with its content.
+fn place(window: &objc2_app_kit::NSWindow, mtm: MainThreadMarker) {
+    let Some(screen) = objc2_app_kit::NSScreen::mainScreen(mtm) else { return };
+    let vf = screen.visibleFrame();
+    let f = window.frame();
+    let x = vf.origin.x + (vf.size.width - f.size.width) / 2.0;
+    let top_of_screen = vf.origin.y + vf.size.height;
+    let top = if UPPER_THIRD.load(Ordering::Relaxed) {
+        top_of_screen - vf.size.height * 0.2
+    } else {
+        top_of_screen - (vf.size.height - f.size.height) / 2.0
+    };
+    window.setFrameTopLeftPoint(NSPoint::new(x, top));
+}
+
 /// Brings Wispbar to the front on the current space, ready for typing.
 pub fn show() {
     if let Some(mtm) = MainThreadMarker::new() {
@@ -118,9 +165,101 @@ pub fn show() {
         #[allow(deprecated)]
         app.activateIgnoringOtherApps(true);
         if let Some(w) = app.windows().firstObject() {
+            if !PANEL_OPEN.load(Ordering::Relaxed) {
+                place(&w, mtm);
+            }
             w.makeKeyAndOrderFront(None);
         }
     }
+}
+
+/// The launcher floats above other windows; Settings and onboarding behave like normal windows.
+pub fn set_floating(floating: bool) {
+    if let Some(mtm) = MainThreadMarker::new() {
+        if let Some(w) = NSApplication::sharedApplication(mtm).windows().firstObject() {
+            w.setLevel(if floating { NSFloatingWindowLevel } else { objc2_app_kit::NSNormalWindowLevel });
+        }
+    }
+}
+
+/// Centres the window on its screen (Settings, onboarding).
+pub fn center_window() {
+    if let Some(mtm) = MainThreadMarker::new() {
+        if let Some(w) = NSApplication::sharedApplication(mtm).windows().firstObject() {
+            w.center();
+        }
+    }
+}
+
+// ---------- permissions and system settings ----------
+
+#[link(name = "ApplicationServices", kind = "framework")]
+extern "C" {
+    fn AXIsProcessTrusted() -> bool;
+}
+
+/// Whether macOS lets Wispbar move windows and type into other apps.
+pub fn accessibility_allowed() -> bool {
+    // SAFETY: a plain query with no arguments.
+    unsafe { AXIsProcessTrusted() }
+}
+
+/// Whether Spotlight's own ⌘Space shortcut is still switched on (None if it can't be read).
+pub fn spotlight_uses_cmd_space() -> Option<bool> {
+    let plist = dirs::home_dir()?.join("Library/Preferences/com.apple.symbolichotkeys.plist");
+    let out = std::process::Command::new("plutil")
+        .args(["-extract", "AppleSymbolicHotKeys.64.enabled", "raw", "-o", "-"])
+        .arg(&plist)
+        .output()
+        .ok()?;
+    match String::from_utf8_lossy(&out.stdout).trim() {
+        "true" | "1" => Some(true),
+        "false" | "0" => Some(false),
+        // no entry: the shortcut has never been changed, so Spotlight still has it
+        _ if !out.status.success() => Some(true),
+        _ => None,
+    }
+}
+
+pub const ACCESSIBILITY_SETTINGS: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+pub const KEYBOARD_SHORTCUTS_SETTINGS: &str = "x-apple.systempreferences:com.apple.Keyboard-Settings.extension";
+
+fn launch_agent() -> Option<std::path::PathBuf> {
+    Some(dirs::home_dir()?.join("Library/LaunchAgents/app.wispbar.launcher.plist"))
+}
+
+/// Whether Wispbar starts when you log in.
+pub fn open_at_login() -> bool {
+    launch_agent().is_some_and(|p| p.exists())
+}
+
+/// Starts (or stops) Wispbar at login with a per-user launch agent.
+pub fn set_open_at_login(on: bool) -> Result<(), String> {
+    let path = launch_agent().ok_or("no home folder")?;
+    if !on {
+        return match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        };
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let plist = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>app.wispbar.launcher</string>
+  <key>ProgramArguments</key><array><string>{}</string></array>
+  <key>RunAtLoad</key><true/>
+</dict>
+</plist>
+"#,
+        exe.display()
+    );
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&path, plist).map_err(|e| e.to_string())
 }
 
 /// Whether Wispbar is the active app (its window has the keyboard).
@@ -130,7 +269,7 @@ pub fn is_active() -> bool {
 
 /// Polls the pasteboard twice a second and sends each new piece of text, skipping copies marked
 /// private (passwords) or transient by the app that made them.
-pub fn watch_pasteboard(ctx: egui::Context) -> Receiver<String> {
+pub fn watch_pasteboard(ctx: egui::Context, skip_private: Arc<AtomicBool>) -> Receiver<String> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         let mut last = autoreleasepool(|_| NSPasteboard::generalPasteboard().changeCount());
@@ -147,7 +286,7 @@ pub fn watch_pasteboard(ctx: egui::Context) -> Receiver<String> {
                     .types()
                     .map(|types| types.iter().any(|t| PRIVATE_TYPES.contains(&t.to_string().as_str())))
                     .unwrap_or(false);
-                if private {
+                if private && skip_private.load(Ordering::Relaxed) {
                     return None;
                 }
                 // SAFETY: a constant string defined by AppKit.
@@ -172,7 +311,7 @@ use objc2::AnyThread;
 use objc2_app_kit::{
     NSBitmapImageRep, NSDeviceRGBColorSpace, NSFont, NSFontAttributeName, NSGraphicsContext, NSStringDrawing, NSWorkspace,
 };
-use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSDictionary, NSRect, NSSize, NSString};
 
 /// macOS draws emoji in colour, so every emoji in the table can be shown.
 pub const NATIVE_EMOJI: bool = true;

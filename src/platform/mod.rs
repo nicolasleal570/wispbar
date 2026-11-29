@@ -21,6 +21,8 @@ pub enum HotkeyAction {
     Toggle,
     /// Open straight into a module ("clipboard", "emoji").
     Open(&'static str),
+    /// Run window command number n on the window in front, without showing the launcher.
+    Window(usize),
 }
 
 /// Messages from macOS to the launcher, read at the start of each frame.
@@ -29,6 +31,15 @@ pub enum Signal {
     Shown,
     Hidden,
     Open(&'static str),
+    /// The launcher's own shortcut was pressed while Settings or onboarding was open.
+    TogglePressed,
+}
+
+/// Whether the folders file search reads (Desktop, Documents, Downloads) can be opened.
+/// The first try is what makes macOS ask for permission.
+pub fn folders_readable() -> bool {
+    let Some(home) = dirs::home_dir() else { return false };
+    ["Desktop", "Documents", "Downloads"].iter().all(|d| std::fs::read_dir(home.join(d)).is_ok())
 }
 
 /// Pasteboard types that password managers and other apps use to mark private or transient data.

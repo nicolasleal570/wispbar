@@ -1,0 +1,274 @@
+//! Settings and onboarding: the launcher window turns into a normal titled window while one is open.
+
+use crate::screens::{spec_from_press, spec_label, ONBOARDING_SIZE, SETTINGS_SIZE, TAB_COUNT};
+use crate::ui::theme::*;
+use crate::{platform, App, Panel};
+use eframe::egui::{self, vec2, Key, Modifiers};
+use std::time::{Duration, Instant};
+
+impl App {
+    pub(crate) fn enter_panel(&mut self, p: Panel) {
+        let was_open = self.panel.is_some();
+        self.panel = Some(p);
+        self.actions_open = false;
+        self.recording = None;
+        self.confirm_clear = false;
+        if let Panel::Settings(_) = p {
+            self.rem_buf = trim_num(self.data.prefs.rem_px);
+            self.hours_buf = trim_num(self.data.prefs.work_hours);
+        }
+        self.status.checked = None;
+        if was_open {
+            return;
+        }
+        let (title, size) = match p {
+            Panel::Settings(_) => ("Wispbar Settings", SETTINGS_SIZE),
+            Panel::Onboarding(_) => ("Welcome to Wispbar", ONBOARDING_SIZE),
+        };
+        platform::set_panel_open(true);
+        platform::set_floating(false);
+        let ctx = self.ctx.clone();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.into()));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(size[0], size[1])));
+        if self.shot.is_none() {
+            platform::show();
+        }
+        self.center_in = 3;
+    }
+
+    /// Back to the plain launcher; `show` keeps it on screen, otherwise it hides.
+    pub(crate) fn leave_panel(&mut self, show: bool) {
+        if self.panel.take().is_none() {
+            return;
+        }
+        self.recording = None;
+        self.apply_hotkeys();
+        self.save();
+        let ctx = self.ctx.clone();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title("Wispbar".into()));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(WIN_W, WIN_H)));
+        platform::set_panel_open(false);
+        platform::set_floating(true);
+        self.last_h = WIN_H;
+        self.reset_to_root();
+        if show {
+            platform::show();
+            self.focus_search = true;
+        } else {
+            self.hide_window();
+        }
+        self.was_focused = None;
+    }
+
+    pub(crate) fn finish_onboarding(&mut self) {
+        self.data.onboarded = true;
+        self.dirty = true;
+        self.leave_panel(true);
+    }
+
+    /// Spotlight and login state can change in System Settings while ours is open.
+    pub(crate) fn refresh_status(&mut self) {
+        if self.status.checked.is_some_and(|t| t.elapsed() < Duration::from_millis(1500)) {
+            return;
+        }
+        self.status.spotlight = platform::spotlight_uses_cmd_space();
+        self.status.login = platform::open_at_login();
+        self.status.checked = Some(Instant::now());
+        self.ctx.request_repaint_after(Duration::from_millis(1600));
+    }
+
+    /// Recording a shortcut: no other shortcut may fire meanwhile.
+    pub(crate) fn start_recording(&mut self, id: &str) {
+        if let Some(h) = &self.hotkeys {
+            h.apply(&[]);
+        }
+        self.recording = Some(id.to_string());
+        self.shortcut_note = None;
+    }
+
+    fn stop_recording(&mut self) {
+        self.recording = None;
+        self.apply_hotkeys();
+    }
+
+    /// Takes the next key press as the new shortcut. Esc cancels, ⌫ clears.
+    fn capture_recording(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.recording.clone() else { return };
+        let presses: Vec<(Key, Modifiers)> = ctx.input_mut(|i| {
+            let mut out = vec![];
+            i.events.retain(|e| match e {
+                egui::Event::Key { key, pressed: true, modifiers, .. } => {
+                    out.push((*key, *modifiers));
+                    false
+                }
+                egui::Event::Text(_) => false,
+                _ => true,
+            });
+            out
+        });
+        for (key, mods) in presses {
+            if mods.is_none() && key == Key::Escape {
+                self.stop_recording();
+                return;
+            }
+            if mods.is_none() && (key == Key::Backspace || key == Key::Delete) {
+                if id == "toggle" {
+                    self.shortcut_note = Some("Wispbar needs a shortcut to open.".into());
+                } else {
+                    self.data.hotkeys.remove(&id);
+                    self.dirty = true;
+                }
+                self.stop_recording();
+                return;
+            }
+            let Some(spec) = spec_from_press(key, mods) else {
+                self.shortcut_note = Some("Use ⌃, ⌥ or ⌘ with a key.".into());
+                continue;
+            };
+            let taken: Vec<String> = self.data.hotkeys.iter().filter(|(k, v)| **v == spec && **k != id).map(|(k, _)| k.clone()).collect();
+            if let Some(other) = taken.first() {
+                if other == "toggle" {
+                    self.shortcut_note = Some(format!("{} opens Wispbar. Pick another.", spec_label(&spec)));
+                    continue;
+                }
+                self.data.hotkeys.remove(other);
+            }
+            self.data.hotkeys.insert(id.clone(), spec.clone());
+            self.dirty = true;
+            self.stop_recording();
+            if let Some(other) = taken.first() {
+                let note = format!("{} moved here from {}.", spec_label(&spec), self.command_name(other));
+                self.shortcut_note = Some(note);
+            }
+            return;
+        }
+    }
+
+    fn command_name(&self, id: &str) -> String {
+        if id == "toggle" {
+            return "Open Wispbar".into();
+        }
+        if let Some(k) = id.strip_prefix("window.") {
+            if let Some(c) = self.win_cmds.iter().find(|c| c.key == k) {
+                return c.title.to_string();
+            }
+        }
+        crate::core_commands().into_iter().find(|c| c.id == id).map(|c| c.title).unwrap_or_else(|| id.to_string())
+    }
+
+    /// Per-frame work while a panel is open.
+    pub(crate) fn panel_frame(&mut self, ctx: &egui::Context) {
+        if self.center_in > 0 {
+            self.center_in -= 1;
+            if self.center_in == 0 {
+                platform::center_window();
+            }
+            ctx.request_repaint();
+        }
+        if ctx.input(|i| i.viewport().close_requested()) {
+            if !self.quitting {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                if matches!(self.panel, Some(Panel::Onboarding(_))) {
+                    self.data.onboarded = true;
+                    self.dirty = true;
+                }
+                self.leave_panel(false);
+                return;
+            }
+        }
+        self.refresh_status();
+        if self.recording.is_some() {
+            self.capture_recording(ctx);
+            return;
+        }
+        self.panel_keys(ctx);
+    }
+
+    fn panel_keys(&mut self, ctx: &egui::Context) {
+        let consume = |k: Key, m: Modifiers| ctx.input_mut(|i| i.consume_key(m, k));
+        if consume(Key::Q, Modifiers::COMMAND) {
+            self.quitting = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        let editing = ctx.memory(|m| m.focused().is_some());
+        match self.panel {
+            Some(Panel::Settings(tab)) => {
+                if consume(Key::W, Modifiers::COMMAND) || (!editing && consume(Key::Escape, Modifiers::NONE)) {
+                    self.leave_panel(true);
+                    return;
+                }
+                if editing && consume(Key::Escape, Modifiers::NONE) {
+                    ctx.memory_mut(|m| m.stop_text_input());
+                }
+                let nums = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5];
+                for (i, k) in nums.iter().enumerate().take(TAB_COUNT) {
+                    if consume(*k, Modifiers::COMMAND) {
+                        self.enter_panel(Panel::Settings(i));
+                    }
+                }
+                if consume(Key::OpenBracket, Modifiers::COMMAND) && tab > 0 {
+                    self.enter_panel(Panel::Settings(tab - 1));
+                }
+                if consume(Key::CloseBracket, Modifiers::COMMAND) && tab + 1 < TAB_COUNT {
+                    self.enter_panel(Panel::Settings(tab + 1));
+                }
+            }
+            Some(Panel::Onboarding(step)) => {
+                if step == 2 {
+                    self.practice_keys(ctx);
+                }
+                if consume(Key::OpenBracket, Modifiers::COMMAND) && step > 0 {
+                    self.panel = Some(Panel::Onboarding(step - 1));
+                }
+                if (consume(Key::Enter, Modifiers::NONE) || consume(Key::CloseBracket, Modifiers::COMMAND)) && !editing {
+                    if step >= crate::screens::LAST_STEP {
+                        self.finish_onboarding();
+                    } else {
+                        self.panel = Some(Panel::Onboarding(step + 1));
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// The practice line on step 2 reacts to the four moves.
+    fn practice_keys(&mut self, ctx: &egui::Context) {
+        let consume = |k: Key, m: Modifiers| ctx.input_mut(|i| i.consume_key(m, k));
+        if consume(Key::Tab, Modifiers::NONE) {
+            self.practice[1] = true;
+            self.practice[3] = false;
+            self.practice_text.clear();
+        }
+        if consume(Key::K, Modifiers::COMMAND) {
+            self.practice[2] = true;
+            self.practice[3] = false;
+        }
+        if consume(Key::Escape, Modifiers::NONE) {
+            if self.practice[1] || self.practice[2] {
+                self.practice[3] = true;
+            }
+            self.practice_text.clear();
+        }
+        if consume(Key::Backspace, Modifiers::NONE) {
+            self.practice_text.pop();
+        }
+        let typed: String = ctx.input(|i| i.events.iter().filter_map(|e| if let egui::Event::Text(t) = e { Some(t.clone()) } else { None }).collect());
+        if !typed.is_empty() {
+            self.practice_text.push_str(&typed);
+            self.practice_text = self.practice_text.chars().rev().take(24).collect::<Vec<_>>().into_iter().rev().collect();
+            self.practice[0] = true;
+        }
+    }
+}
+
+fn trim_num(v: f64) -> String {
+    if v.fract() == 0.0 {
+        format!("{}", v as i64)
+    } else {
+        format!("{v}")
+    }
+}

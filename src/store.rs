@@ -62,6 +62,54 @@ fn default_retention() -> String {
     "P1W".into()
 }
 
+/// Everything Settings can change. Missing fields take their defaults, so older data files load.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Prefs {
+    /// Where the line opens: false = centre of the screen, true = upper third.
+    pub upper_third: bool,
+    pub show_hints: bool,
+    pub show_aliases: bool,
+    pub rem_px: f64,
+    pub work_hours: f64,
+    /// Skip copies marked private or transient (password managers).
+    pub skip_private: bool,
+    /// Return on a clipboard entry pastes into the app behind (true) or only copies (false).
+    pub paste_on_return: bool,
+    pub inner_gap: f64,
+    pub outer_gap: f64,
+    pub step: f64,
+    pub almost: f64,
+    pub cycle_sizes: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Prefs {
+            upper_third: true,
+            show_hints: true,
+            show_aliases: true,
+            rem_px: 16.0,
+            work_hours: 8.0,
+            skip_private: true,
+            paste_on_return: true,
+            inner_gap: 0.0,
+            outer_gap: 0.0,
+            step: 32.0,
+            almost: 0.9,
+            cycle_sizes: true,
+        }
+    }
+}
+
+/// Default system-wide shortcuts, by command id.
+pub fn default_hotkeys() -> HashMap<String, String> {
+    [("toggle", "cmd+space"), ("cmd.clipboard", "alt+cmd+v"), ("cmd.emoji", "ctrl+cmd+space")]
+        .into_iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect()
+}
+
 #[derive(Serialize, Deserialize, Default)]
 pub struct Data {
     #[serde(default)]
@@ -78,6 +126,20 @@ pub struct Data {
     pub seeded: bool,
     #[serde(default = "default_retention")]
     pub clipboard_keep: String,
+    #[serde(default)]
+    pub prefs: Prefs,
+    /// Command id → alias typed in the line (overrides the built-in ones).
+    #[serde(default)]
+    pub aliases: HashMap<String, String>,
+    /// Command id ("toggle", "cmd.clipboard", "window.leftHalf"…) → shortcut such as "alt+cmd+v".
+    #[serde(default = "default_hotkeys")]
+    pub hotkeys: HashMap<String, String>,
+    /// Module command ids switched off in Settings › Modules.
+    #[serde(default)]
+    pub disabled: Vec<String>,
+    /// The first-run setup has been finished or skipped.
+    #[serde(default)]
+    pub onboarded: bool,
 }
 
 pub fn now() -> i64 {

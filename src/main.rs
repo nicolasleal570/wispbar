@@ -1,4 +1,5 @@
 mod calc;
+mod panels;
 mod platform;
 mod screens;
 mod search;
@@ -79,6 +80,13 @@ fn main() -> eframe::Result<()> {
             if args.iter().any(|a| a == "--actions") {
                 app.actions_open = true;
             }
+            let num = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).and_then(|v| v.parse::<usize>().ok());
+            if let Some(t) = num("--settings") {
+                app.pending_panel = Some(Panel::Settings(t));
+            }
+            if let Some(s) = num("--onboarding") {
+                app.pending_panel = Some(Panel::Onboarding(s));
+            }
             Ok(Box::new(app))
         }),
     )
@@ -150,6 +158,27 @@ enum Act {
     CreateNote,
     /// "Did you mean …?": replaces the query with the suggestion.
     Suggest(String),
+    /// Opens the Settings window.
+    Settings,
+}
+
+/// The launcher window can turn into one of these normal, titled windows.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Panel {
+    /// Settings, with the tab index.
+    Settings(usize),
+    /// First-run setup, with the step index.
+    Onboarding(usize),
+}
+
+/// System states shown in Settings and onboarding, re-read every couple of seconds while open.
+#[derive(Default)]
+struct Status {
+    spotlight: Option<bool>,
+    /// None until the user asks: reading the folders is what makes macOS show its prompt.
+    folders: Option<bool>,
+    login: bool,
+    checked: Option<Instant>,
 }
 
 #[derive(Clone)]
@@ -211,6 +240,14 @@ fn core_commands() -> Vec<Item> {
         glyph_item("cmd.quicklinks", "Search Quicklinks", "Quicklinks", Module::Quicklinks, Act::Go(View::Quicklinks)),
         glyph_item("cmd.quicklink.create", "Create Quicklink", "Quicklinks", Module::Quicklinks, Act::Go(View::CreateQuicklink)),
         glyph_item("cmd.windows", "Window Management", "Window Management", Module::Windows, Act::Go(View::Windows)),
+        Item {
+            id: "cmd.settings".into(),
+            title: "Wispbar Settings".into(),
+            subtitle: "Wispbar".into(),
+            accessory: String::new(),
+            icon: Icon::Row(RowIcon::Neutral("sliders")),
+            act: Act::Settings,
+        },
     ]
 }
 
@@ -300,6 +337,24 @@ struct App {
     images: std::cell::RefCell<std::collections::HashMap<String, Option<egui::TextureHandle>>>,
     /// How many new images may still be drawn this frame; the rest arrive over the next frames.
     image_budget: std::cell::Cell<u32>,
+    /// Settings or onboarding, when the window is showing one.
+    panel: Option<Panel>,
+    pending_panel: Option<Panel>,
+    /// Frames to wait before centring a newly opened panel (its size must apply first).
+    center_in: u8,
+    quitting: bool,
+    status: Status,
+    /// Command id whose shortcut is being recorded.
+    recording: Option<String>,
+    shortcut_note: Option<String>,
+    confirm_clear: bool,
+    settings_filter: String,
+    rem_buf: String,
+    hours_buf: String,
+    /// Onboarding practice: type, scope, act, step back.
+    practice: [bool; 4],
+    practice_text: String,
+    skip_private: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl App {
@@ -308,13 +363,11 @@ impl App {
         theme::apply_visuals(&cc.egui_ctx);
 
         let (tx, rx) = channel();
-        let clip_rx = if shot.is_none() { Some(platform::watch_pasteboard(cc.egui_ctx.clone())) } else { None };
+        let skip_private = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let clip_rx = if shot.is_none() { Some(platform::watch_pasteboard(cc.egui_ctx.clone(), skip_private.clone())) } else { None };
         let (signal_tx, signals) = channel();
         let hotkeys = if shot.is_none() { platform::Hotkeys::start(cc.egui_ctx.clone(), signal_tx) } else { None };
-        if let Some(h) = &hotkeys {
-            eprintln!("{}", h.report);
-        }
-        App {
+        let mut app = App {
             data: Data::load(),
             view: View::Root,
             stack: vec![],
@@ -352,7 +405,98 @@ impl App {
             configured: false,
             images: Default::default(),
             image_budget: std::cell::Cell::new(0),
+            panel: None,
+            pending_panel: None,
+            center_in: 0,
+            quitting: false,
+            status: Status::default(),
+            recording: None,
+            shortcut_note: None,
+            confirm_clear: false,
+            settings_filter: String::new(),
+            rem_buf: String::new(),
+            hours_buf: String::new(),
+            practice: [false; 4],
+            practice_text: String::new(),
+            skip_private,
+        };
+        app.apply_prefs();
+        app.apply_hotkeys();
+        if !app.data.onboarded && app.shot.is_none() {
+            app.pending_panel = Some(Panel::Onboarding(0));
         }
+        app
+    }
+
+    /// Commands that belong to modules switched on in Settings.
+    fn commands(&self) -> Vec<Item> {
+        let off = |id: &str| self.data.disabled.iter().any(|d| d == id);
+        core_commands()
+            .into_iter()
+            .filter(|c| {
+                let owner = match c.id.as_str() {
+                    "cmd.note.create" => "cmd.notes",
+                    "cmd.snippet.create" => "cmd.snippets",
+                    "cmd.quicklink.create" => "cmd.quicklinks",
+                    other => other,
+                };
+                !off(owner)
+            })
+            .collect()
+    }
+
+    /// The alias typed to reach a command: the one set in Settings, else the built-in one.
+    fn alias_for(&self, id: &str) -> Option<String> {
+        match self.data.aliases.get(id) {
+            Some(a) if a.trim().is_empty() => None,
+            Some(a) => Some(a.trim().to_lowercase()),
+            None => default_alias(id).map(str::to_string),
+        }
+    }
+
+    fn set_prefs(&mut self, p: store::Prefs) {
+        if p != self.data.prefs {
+            self.data.prefs = p;
+            self.dirty = true;
+            self.apply_prefs();
+        }
+    }
+
+    /// Hands the preferences to the parts that use them (calculator, window commands, pasteboard).
+    fn apply_prefs(&self) {
+        let p = &self.data.prefs;
+        calc::set_rates(p.rem_px, p.work_hours);
+        winmgmt::set_settings(winmgmt::Settings { inner_gap: p.inner_gap, outer_gap: p.outer_gap, step: p.step, almost: p.almost, cycle_sizes: p.cycle_sizes });
+        platform::set_upper_third(p.upper_third);
+        self.skip_private.store(p.skip_private, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Registers every shortcut from Settings (modules that are off get none).
+    fn apply_hotkeys(&mut self) {
+        let Some(h) = &self.hotkeys else { return };
+        let modules = ["clipboard", "emoji", "files", "notes", "snippets", "quicklinks", "windows"];
+        let mut bindings = vec![];
+        for (id, spec) in &self.data.hotkeys {
+            let action = if id == "toggle" {
+                Some(platform::HotkeyAction::Toggle)
+            } else if let Some(m) = id.strip_prefix("cmd.") {
+                modules.iter().find(|x| **x == m).filter(|_| !self.data.disabled.contains(id)).map(|m| platform::HotkeyAction::Open(m))
+            } else if let Some(k) = id.strip_prefix("window.") {
+                self.win_cmds.iter().position(|c| c.key == k).filter(|_| !self.data.disabled.iter().any(|d| d == "cmd.windows")).map(platform::HotkeyAction::Window)
+            } else {
+                None
+            };
+            if let Some(a) = action {
+                bindings.push((spec.clone(), a));
+            }
+        }
+        let (report, failed) = h.apply(&bindings);
+        eprintln!("{report}");
+        self.shortcut_note = if failed.is_empty() {
+            None
+        } else {
+            Some(format!("macOS refused {}. Another app may be using it.", failed.iter().map(|f| screens::spec_label(f)).collect::<Vec<_>>().join(", ")))
+        };
     }
 
     fn save(&mut self) {
@@ -532,7 +676,7 @@ impl App {
     }
 
     fn all_root_items(&self) -> Vec<Item> {
-        let mut items = core_commands();
+        let mut items = self.commands();
         for (i, c) in self.win_cmds.iter().enumerate() {
             items.push(win_item(i, c));
         }
@@ -562,7 +706,7 @@ impl App {
             if !visited.is_empty() {
                 out.push(Section { title: "Suggestions".into(), items: visited.into_iter().take(5).map(|x| x.1).collect() });
             }
-            out.push(Section { title: "Commands".into(), items: core_commands() });
+            out.push(Section { title: "Commands".into(), items: self.commands() });
             return out;
         }
         let mut out = vec![];
@@ -592,7 +736,7 @@ impl App {
         let mut hits: Vec<(u8, f64, Item)> = all
             .into_iter()
             .filter_map(|it| {
-                let tier = if default_alias(&it.id) == Some(q) { 0 } else { match_tier(&it.title, &it.subtitle, q)? };
+                let tier = if self.alias_for(&it.id).as_deref() == Some(q) { 0 } else { match_tier(&it.title, &it.subtitle, q)? };
                 Some((tier, self.data.score(&it.id), it))
             })
             .collect();
@@ -652,7 +796,7 @@ impl App {
         let act = item.act.clone();
         // actions that finish the job hand the keyboard back to the app behind
         let terminal = match (&act, how) {
-            (Act::Go(_) | Act::CreateNote | Act::Suggest(_), _) => false,
+            (Act::Go(_) | Act::CreateNote | Act::Suggest(_) | Act::Settings, _) => false,
             (_, ActionId::Delete | ActionId::ClearAll) => false,
             (Act::Note(_), ActionId::Primary) => false,
             _ => true,
@@ -682,6 +826,7 @@ impl App {
                 self.toast(format!("Opened {}", item.title), true);
             }
             (Act::Calc(v), _) => self.copy_and_close(&v, "answer"),
+            (Act::Settings, _) => self.enter_panel(Panel::Settings(0)),
             (Act::Suggest(s), _) => {
                 self.query = s;
                 self.sel = 0;
@@ -733,7 +878,7 @@ impl App {
             }
             (Act::Clip(i), how) => {
                 let Some(text) = self.data.clipboard.get(i).map(|c| c.text.clone()) else { return };
-                if how == ActionId::Secondary {
+                if (how == ActionId::Secondary) == self.data.prefs.paste_on_return {
                     self.copy_and_close(&text, "entry");
                 } else {
                     self.paste(&text);
@@ -799,7 +944,7 @@ impl App {
         self.go(View::NoteEdit(id));
     }
 
-    fn actions_for(item: &Item) -> Vec<(&'static str, &'static str, ActionId)> {
+    fn actions_for(&self, item: &Item) -> Vec<(&'static str, &'static str, ActionId)> {
         use ActionId::*;
         match &item.act {
             Act::App(_) => vec![("Open Application", "↵", Primary), ("Show in Finder", "⌘↵", Reveal), ("Copy Path", "⇧⌘C", CopyPath)],
@@ -808,7 +953,14 @@ impl App {
             Act::Win(_) => vec![("Run Command", "↵", Primary)],
             Act::Calc(_) => vec![("Copy Answer", "↵", Primary)],
             Act::Suggest(_) => vec![("Use Suggestion", "↵", Primary)],
+            Act::Settings => vec![("Open Settings", "↵", Primary)],
             Act::Quicklink(..) => vec![("Open Quicklink", "↵", Primary), ("Copy Link", "⌘↵", Secondary), ("Delete Quicklink", "⌃X", Delete)],
+            Act::Clip(_) if !self.data.prefs.paste_on_return => vec![
+                ("Copy to Clipboard", "↵", Primary),
+                ("Paste to Active App", "⌘↵", Secondary),
+                ("Delete Entry", "⌃X", Delete),
+                ("Delete All Entries", "⌃⇧X", ClearAll),
+            ],
             Act::Clip(_) => vec![
                 ("Paste to Active App", "↵", Primary),
                 ("Copy to Clipboard", "⌘↵", Secondary),
@@ -986,13 +1138,19 @@ impl eframe::App for App {
         self.frame += 1;
         self.image_budget.set(24);
         self.receive(ctx);
+        if let Some(p) = self.pending_panel.take() {
+            self.enter_panel(p);
+        }
         if self.shot.is_none() {
             if !self.configured {
                 self.configured = platform::configure_window();
             }
+            if ctx.input(|i| i.viewport().close_requested()) && self.panel.is_none() {
+                self.quitting = true;
+            }
             // clicking another app hides the launcher, like Spotlight
             let focused = ctx.input(|i| i.viewport().focused);
-            if self.was_focused == Some(true) && focused == Some(false) {
+            if self.was_focused == Some(true) && focused == Some(false) && self.panel.is_none() {
                 self.hide_window();
             }
             self.was_focused = focused;
@@ -1027,8 +1185,14 @@ impl eframe::App for App {
             self.actions_open = false;
         }
 
-        self.keys(ctx, count, selected.as_ref());
-        self.fit_height(ctx, &sections, selected.as_ref());
+        if self.panel.is_some() {
+            self.panel_frame(ctx);
+        } else {
+            self.keys(ctx, count, selected.as_ref());
+            if self.panel.is_none() {
+                self.fit_height(ctx, &sections, selected.as_ref());
+            }
+        }
         self.draw(ctx, &sections, &emoji_list, selected.as_ref());
 
         if self.dirty {
@@ -1082,6 +1246,13 @@ impl App {
                     self.hidden_at = None;
                     self.focus_search = true;
                 }
+                platform::Signal::TogglePressed => {
+                    // the last onboarding step asks for the shortcut: pressing it finishes setup
+                    if self.panel == Some(Panel::Onboarding(screens::LAST_STEP)) {
+                        self.finish_onboarding();
+                    }
+                }
+                platform::Signal::Open(_) if self.panel.is_some() => {}
                 platform::Signal::Open(module) => {
                     self.reset_to_root();
                     let v = match module {
@@ -1249,6 +1420,10 @@ impl App {
             }
             return;
         }
+        if consume(Key::Comma, Modifiers::COMMAND) {
+            self.enter_panel(Panel::Settings(0));
+            return;
+        }
         if consume(Key::K, Modifiers::COMMAND) {
             self.actions_open = !self.actions_open && selected.is_some();
             self.action_sel = 0;
@@ -1286,7 +1461,7 @@ impl App {
         // ⇥ scopes the line: into the selected module, or the module whose alias was typed
         if consume(Key::Tab, Modifiers::NONE) {
             let q = self.query.trim().to_lowercase();
-            let by_alias = core_commands().into_iter().find(|c| default_alias(&c.id) == Some(q.as_str()) && matches!(c.act, Act::Go(_)));
+            let by_alias = self.commands().into_iter().find(|c| self.alias_for(&c.id).as_deref() == Some(q.as_str()) && matches!(c.act, Act::Go(_)));
             let target = match (selected.map(|s| &s.act), by_alias) {
                 (_, Some(c)) => Some(c),
                 (Some(Act::Go(_)), None) | (Some(Act::Suggest(_)), None) => selected.cloned(),
@@ -1329,7 +1504,7 @@ impl App {
         if let Some(item) = selected {
             let it = item.clone();
             if consume(Key::Enter, Modifiers::COMMAND) {
-                let how = App::actions_for(&it).iter().find(|a| a.2 == ActionId::Secondary || a.2 == ActionId::Reveal).map(|a| a.2);
+                let how = self.actions_for(&it).iter().find(|a| a.2 == ActionId::Secondary || a.2 == ActionId::Reveal).map(|a| a.2);
                 self.run(&it, how.unwrap_or(ActionId::Primary));
                 return;
             }
@@ -1341,7 +1516,7 @@ impl App {
                 self.run(&it, ActionId::ClearAll);
                 return;
             }
-            if consume(Key::X, Modifiers::CTRL) && App::actions_for(&it).iter().any(|a| a.2 == ActionId::Delete) {
+            if consume(Key::X, Modifiers::CTRL) && self.actions_for(&it).iter().any(|a| a.2 == ActionId::Delete) {
                 self.run(&it, ActionId::Delete);
                 return;
             }

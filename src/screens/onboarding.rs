@@ -1,0 +1,449 @@
+//! First-run setup: a window whose left rail is the "setup ledger", filling in as you go.
+
+use super::hotkeys::{spec_keys, spec_label};
+use super::settings::{claim_to, srow};
+use crate::ui::components::*;
+use crate::ui::theme::*;
+use crate::{platform, system, App, Panel};
+use eframe::egui::{self, pos2, vec2, Align, Align2, CornerRadius, Layout, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder};
+
+pub const ONBOARDING_SIZE: [f32; 2] = [960.0, 620.0];
+pub const LAST_STEP: usize = 5;
+const RAIL_W: f32 = 280.0;
+const BOTTOM_H: f32 = 64.0;
+
+fn mark(p: &egui::Painter, rect: Rect) {
+    let s = rect.width();
+    p.rect_filled(rect, CornerRadius::same((s * 0.24) as u8), SELECT);
+    p.rect_stroke(rect, CornerRadius::same((s * 0.24) as u8), Stroke::new(1.0, EDGE), StrokeKind::Inside);
+    let c = rect.center();
+    let bar = Rect::from_center_size(pos2(c.x - s * 0.14, c.y), vec2((s * 0.06).max(3.0), s * 0.42));
+    p.rect_filled(bar, CornerRadius::same(2), ACCENT);
+    for i in 0..3 {
+        p.circle_filled(pos2(c.x + s * (0.0 + 0.11 * i as f32), c.y), (s * 0.03).max(1.2), DECOR);
+    }
+}
+
+/// A key drawn like a Mac keyboard key: symbol top-left, word bottom-left; lime when pressed.
+fn big_key(p: &egui::Painter, rect: Rect, symbol: Option<&'static str>, word: &str, lit: bool) {
+    let (fill, ink) = if lit { (ACCENT_FAINT, ACCENT) } else { (SELECT, KEY_GLYPH) };
+    p.rect_filled(rect, CornerRadius::same(11), fill);
+    p.rect_stroke(rect, CornerRadius::same(11), Stroke::new(if lit { 1.5 } else { 1.0 }, if lit { ACCENT } else { EDGE }), StrokeKind::Inside);
+    if let Some(g) = symbol {
+        crate::ui::glyph::paint(p, Rect::from_min_size(rect.min + vec2(14.0, 12.0), vec2(18.0, 18.0)), g, ink, 2.2);
+    }
+    p.text(pos2(rect.left() + 14.0, rect.bottom() - 14.0), Align2::LEFT_CENTER, word, font(13.0, Weight::Regular), ink);
+}
+
+impl App {
+    fn rail(&self, ui: &mut Ui, rect: Rect, step: usize) {
+        let p = ui.painter();
+        p.rect_filled(rect, CornerRadius::ZERO, SUNK);
+        p.line_segment([rect.right_top(), rect.right_bottom()], Stroke::new(1.0, LINE));
+        mark(p, Rect::from_min_size(rect.min + vec2(22.0, 28.0), vec2(26.0, 26.0)));
+        p.text(rect.min + vec2(58.0, 34.0), Align2::LEFT_CENTER, "Set up Wispbar", font(13.0, Weight::Semibold), TEXT);
+        p.text(rect.min + vec2(58.0, 50.0), Align2::LEFT_CENTER, "setup ledger", mono(11.0), TEXT3);
+        let enabled = 7 - self.data.disabled.len();
+        let toggle = self.data.hotkeys.get("toggle").map(|s| spec_label(s)).unwrap_or_else(|| "⌥Space".into());
+        let perms = [platform::accessibility_allowed(), self.status.folders == Some(true)].iter().filter(|x| **x).count();
+        let lines = [
+            ("Hotkey", toggle),
+            ("The line", format!("{} / 4 moves", self.practice.iter().filter(|x| **x).count())),
+            ("Modules", format!("{enabled} of 7 on")),
+            ("Permissions", format!("{perms} of 2")),
+            ("Try it", if self.data.onboarded { "Done".into() } else { "—".into() }),
+        ];
+        for (i, (label, value)) in lines.iter().enumerate() {
+            let n = i + 1;
+            let r = Rect::from_min_size(pos2(rect.left() + 10.0, rect.top() + 80.0 + i as f32 * 46.0), vec2(rect.width() - 20.0, 44.0));
+            let now = n == step;
+            let done = n < step;
+            if now {
+                p.rect_filled(r, CornerRadius::same(8), SELECT);
+            }
+            let cy = r.center().y;
+            p.text(pos2(r.left() + 12.0, cy), Align2::LEFT_CENTER, format!("{n:02}"), mono(11.5), if done || now { ACCENT } else { DECOR });
+            let g = p.layout_no_wrap((*label).to_owned(), font(13.5, Weight::Regular), if now { TEXT } else if done { TEXT2 } else { TEXT3 });
+            let lw = g.size().x;
+            p.galley(pos2(r.left() + 40.0, cy - g.size().y / 2.0), g, TEXT);
+            let right = r.right() - 12.0;
+            let vx = if done {
+                let vg = p.layout_no_wrap(value.clone(), mono(12.0), TEXT);
+                let x = right - vg.size().x;
+                p.galley(pos2(x, cy - vg.size().y / 2.0), vg, TEXT);
+                x
+            } else if now {
+                p.rect_filled(Rect::from_center_size(pos2(right - 1.0, cy), vec2(2.0, 14.0)), CornerRadius::same(1), ACCENT);
+                right - 2.0
+            } else {
+                p.text(pos2(right, cy), Align2::RIGHT_CENTER, "—", mono(12.0), DECOR);
+                right - 10.0
+            };
+            leader(p, r.left() + 40.0 + lw + 8.0, vx - 8.0, cy + 1.0, if now { LEADER } else { EDGE });
+        }
+        let note = "Change any of this later in Settings";
+        let g = line(p, note, font(12.0, Weight::Regular), TEXT3, rect.width() - 44.0);
+        p.galley(pos2(rect.left() + 22.0, rect.bottom() - 34.0), g, TEXT3);
+    }
+
+    fn eyebrow(ui: &mut Ui, n: usize, t: &str, title: &str, sub: &str) {
+        ui.label(egui::RichText::new(format!("{n:02} — {}", t.to_uppercase())).font(mono(11.5)).color(ACCENT));
+        ui.add_space(10.0);
+        ui.label(egui::RichText::new(title).font(font(26.0, Weight::Semibold)).color(TEXT));
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new(sub).font(font(14.0, Weight::Regular)).color(TEXT2));
+    }
+
+    pub(crate) fn draw_onboarding(&mut self, ui: &mut Ui, rect: Rect, step: usize) {
+        let p = ui.painter().clone();
+        let bottom = Rect::from_min_max(pos2(rect.left(), rect.bottom() - BOTTOM_H), rect.max);
+        let (content, left) = if step == 0 {
+            (Rect::from_min_max(rect.min, pos2(rect.right(), bottom.top())), None)
+        } else {
+            let rail = Rect::from_min_max(rect.min, pos2(rect.left() + RAIL_W, rect.bottom()));
+            (Rect::from_min_max(pos2(rail.right(), rect.top()), pos2(rect.right(), bottom.top())), Some(rail))
+        };
+        if let Some(r) = left {
+            self.rail(ui, r, step);
+        }
+        let inner = content.shrink2(vec2(44.0, 0.0));
+        let inner = Rect::from_min_max(pos2(inner.left(), inner.top() + 40.0), inner.max);
+        ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            match step {
+                0 => self.ob_welcome(ui),
+                1 => self.ob_hotkey(ui),
+                2 => self.ob_line(ui),
+                3 => {
+                    Self::eyebrow(ui, 3, "Modules", "Your toolkit", "Switch off what you won't use. Aliases and shortcuts open a module straight from the line.");
+                    ui.add_space(20.0);
+                    self.module_rows(ui);
+                }
+                4 => self.ob_permissions(ui),
+                _ => self.ob_try(ui),
+            }
+        });
+        // bottom bar
+        let bar_left = left.map(|r| r.right()).unwrap_or(rect.left());
+        let bar = Rect::from_min_max(pos2(bar_left, bottom.top()), bottom.max);
+        p.line_segment([bar.left_top(), bar.right_top()], Stroke::new(1.0, LINE));
+        let counter = if step == 0 { "Five short steps · about a minute".to_string() } else { format!("{step:02} / 05") };
+        p.text(pos2(bar.left() + 20.0, bar.center().y), Align2::LEFT_CENTER, counter, if step == 0 { font(12.5, Weight::Regular) } else { mono(12.0) }, TEXT3);
+        let mut go: Option<usize> = None;
+        let mut finish = false;
+        ui.scope_builder(UiBuilder::new().max_rect(bar.shrink2(vec2(16.0, 15.0))).layout(Layout::right_to_left(Align::Center)), |ui| {
+            let label = match step {
+                0 => "Begin setup",
+                1 => "Use this shortcut",
+                5 => "Open Wispbar",
+                _ => "Continue",
+            };
+            if primary_button(ui, label, &["↵"]).clicked() {
+                if step == LAST_STEP {
+                    finish = true;
+                } else {
+                    go = Some(step + 1);
+                }
+            }
+            if step == 2 || step == 4 {
+                if ghost_button(ui, "Skip", &[]).clicked() {
+                    go = Some(step + 1);
+                }
+            }
+            if step > 0 {
+                if ghost_button(ui, "Back", &["⌘", "["]).clicked() {
+                    go = Some(step - 1);
+                }
+            }
+        });
+        if finish {
+            self.finish_onboarding();
+        } else if let Some(s) = go {
+            self.panel = Some(Panel::Onboarding(s));
+        }
+    }
+
+    fn ob_welcome(&mut self, ui: &mut Ui) {
+        let w = ui.available_width();
+        let (r, _) = ui.allocate_exact_size(vec2(w, 440.0), Sense::hover());
+        let p = ui.painter();
+        let c = r.center().x;
+        mark(p, Rect::from_center_size(pos2(c, r.top() + 50.0), vec2(72.0, 72.0)));
+        p.text(pos2(c, r.top() + 112.0), Align2::CENTER_CENTER, "WISPBAR", mono(11.5), TEXT3);
+        p.text(pos2(c, r.top() + 150.0), Align2::CENTER_CENTER, "Everything on your Mac,", font(36.0, Weight::Semibold), TEXT);
+        p.text(pos2(c, r.top() + 194.0), Align2::CENTER_CENTER, "one line away.", font(36.0, Weight::Semibold), TEXT);
+        p.text(pos2(c, r.top() + 240.0), Align2::CENTER_CENTER, "Open apps, find files, do the math, paste from your history and move windows —", font(15.0, Weight::Regular), TEXT2);
+        p.text(pos2(c, r.top() + 262.0), Align2::CENTER_CENTER, "without leaving the keyboard.", font(15.0, Weight::Regular), TEXT2);
+        let demo = Rect::from_center_size(pos2(c, r.top() + 350.0), vec2(560.0, 104.0));
+        p.rect_filled(demo, CornerRadius::same(11), SUNK);
+        p.rect_stroke(demo, CornerRadius::same(11), Stroke::new(1.0, LINE), StrokeKind::Inside);
+        let top = Rect::from_min_size(demo.min, vec2(demo.width(), 52.0));
+        p.line_segment([top.left_bottom(), top.right_bottom()], Stroke::new(1.0, LINE));
+        let g = p.layout_no_wrap("1440px to rem".into(), font(16.0, Weight::Regular), TEXT);
+        let gw = g.size().x;
+        p.galley(pos2(top.left() + 16.0, top.center().y - g.size().y / 2.0), g, TEXT);
+        p.rect_filled(Rect::from_center_size(pos2(top.left() + 18.0 + gw, top.center().y), vec2(2.0, 19.0)), CornerRadius::same(1), ACCENT);
+        let row = Rect::from_min_max(pos2(demo.left(), top.bottom()), demo.max);
+        paint_ledger_line(p, row.shrink2(vec2(6.0, 4.0)), "1440 px", "90 rem", "", "");
+    }
+
+    fn ob_hotkey(&mut self, ui: &mut Ui) {
+        Self::eyebrow(ui, 1, "Hotkey", "Choose the keys that open Wispbar", "Most people keep ⌘Space — it's the one your hands already know.");
+        ui.add_space(30.0);
+        let spec = self.data.hotkeys.get("toggle").cloned().unwrap_or_default();
+        let keys = spec_keys(&spec);
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 80.0), Sense::hover());
+        let p = ui.painter().clone();
+        let mut x = r.left();
+        for (i, k) in keys.iter().enumerate() {
+            if i > 0 {
+                p.text(pos2(x + 12.0, r.center().y), Align2::CENTER_CENTER, "+", font(18.0, Weight::Regular), TEXT3);
+                x += 24.0;
+            }
+            let (sym, word, w): (Option<&'static str>, &str, f32) = match k.as_str() {
+                "⌘" => (Some("key-cmd"), "command", 96.0),
+                "⌥" => (Some("key-option"), "option", 96.0),
+                "⌃" => (Some("key-control"), "control", 96.0),
+                "⇧" => (Some("key-shift"), "shift", 110.0),
+                "space" => (None, "space", 260.0),
+                other => (None, other, 80.0),
+            };
+            big_key(&p, Rect::from_min_size(pos2(x, r.top()), vec2(w, 80.0)), sym, word, true);
+            x += w;
+        }
+        ui.add_space(26.0);
+        let spot = self.status.spotlight == Some(true) && spec == "cmd+space";
+        let (b, _) = ui.allocate_exact_size(vec2(ui.available_width().min(640.0), 66.0), Sense::hover());
+        let p = ui.painter().clone();
+        let (edge, fill, title, sub) = if spot {
+            (WARNING, WARNING.gamma_multiply(0.06), "Spotlight is still using ⌘Space", "Turn off its shortcut in Keyboard Shortcuts › Spotlight. This line turns green once it's free.")
+        } else {
+            (ACCENT_LINE, ACCENT_FAINT, "This shortcut is ready", "Press it from any app to open the line.")
+        };
+        p.rect_filled(b, CornerRadius::same(10), fill);
+        p.rect_stroke(b, CornerRadius::same(10), Stroke::new(1.0, edge.gamma_multiply(0.6)), StrokeKind::Inside);
+        p.text(b.left_top() + vec2(16.0, 22.0), Align2::LEFT_CENTER, title, font(13.5, Weight::Medium), if spot { WARNING } else { TEXT });
+        let g = line(&p, sub, font(12.5, Weight::Regular), TEXT3, b.width() - 220.0);
+        p.galley(b.left_top() + vec2(16.0, 36.0), g, TEXT3);
+        if spot {
+            let btn = Rect::from_min_size(pos2(b.right() - 190.0, b.center().y - 15.0), vec2(176.0, 30.0));
+            let resp = ui.interact(btn, ui.id().with("open-kb"), Sense::click());
+            p.rect_filled(btn, CornerRadius::same(7), if resp.hovered() { SELECT } else { CONTROL_FILL });
+            p.text(btn.center(), Align2::CENTER_CENTER, "Open Keyboard Shortcuts", font(12.5, Weight::Medium), TEXT);
+            if resp.clicked() {
+                system::open(platform::KEYBOARD_SHORTCUTS_SETTINGS);
+            }
+        }
+        ui.add_space(22.0);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Or use").font(font(12.5, Weight::Regular)).color(TEXT3));
+            ui.add_space(8.0);
+            for choice in ["cmd+space", "alt+space", "ctrl+space"] {
+                let keys = spec_keys(choice);
+                let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+                let w = combo_width(ui.painter(), &refs) + 20.0;
+                let (r, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
+                let on = spec == choice;
+                ui.painter().rect_stroke(r, CornerRadius::same(7), Stroke::new(if on { 1.5 } else { 1.0 }, if on { ACCENT } else { EDGE }), StrokeKind::Inside);
+                if resp.hovered() {
+                    ui.painter().rect_filled(r, CornerRadius::same(7), RAISED);
+                }
+                paint_combo(ui.painter(), pos2(r.left() + 10.0, r.center().y), &refs, KeyTone::Quiet);
+                if resp.clicked() {
+                    self.data.hotkeys.insert("toggle".into(), choice.into());
+                    self.dirty = true;
+                    self.apply_hotkeys();
+                }
+                ui.add_space(4.0);
+            }
+            if self.recording.as_deref() == Some("toggle") {
+                self.hotkey_cell(ui, "toggle");
+            } else {
+                let g = ui.painter().layout_no_wrap("Other…".to_owned(), font(12.5, Weight::Regular), TEXT2);
+                let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 24.0, 30.0), Sense::click());
+                let custom = !["cmd+space", "alt+space", "ctrl+space"].contains(&spec.as_str());
+                if resp.hovered() {
+                    ui.painter().rect_filled(r, CornerRadius::same(7), RAISED);
+                }
+                ui.painter().rect_stroke(r, CornerRadius::same(7), Stroke::new(if custom { 1.5 } else { 1.0 }, if custom { ACCENT } else { EDGE }), StrokeKind::Inside);
+                ui.painter().galley(pos2(r.left() + 12.0, r.center().y - g.size().y / 2.0), g, TEXT2);
+                if resp.on_hover_text("Record any shortcut").clicked() {
+                    self.start_recording("toggle");
+                }
+            }
+        });
+    }
+
+    fn ob_line(&mut self, ui: &mut Ui) {
+        Self::eyebrow(ui, 2, "The line", "Four moves cover everything", "Try each one here. Nothing runs for real, so you can't break anything.");
+        ui.add_space(26.0);
+        let moves: [(&[&str], &str, &str); 4] = [
+            (&["abc"], "Type", "Apps, files, commands and math."),
+            (&["⇥"], "Scope", "Jump into a module, like Clipboard."),
+            (&["⌘", "K"], "Act", "Every action for the selected item."),
+            (&["esc"], "Step back", "Leave a scope or close Wispbar."),
+        ];
+        let w = ui.available_width();
+        let list_w = w - 350.0;
+        let (area, _) = ui.allocate_exact_size(vec2(w, 4.0 * 58.0), Sense::hover());
+        let p = ui.painter().clone();
+        let next = self.practice.iter().position(|d| !d).unwrap_or(4);
+        for (i, (keys, title, sub)) in moves.iter().enumerate() {
+            let r = Rect::from_min_size(pos2(area.left(), area.top() + i as f32 * 58.0), vec2(list_w, 54.0));
+            let done = self.practice[i];
+            let now = i == next;
+            if now {
+                p.rect_filled(r, CornerRadius::same(9), SELECT);
+            }
+            let c = pos2(r.left() + 21.0, r.top() + 20.0);
+            if done {
+                paint_check(&p, c, 18.0);
+            } else {
+                p.circle_stroke(c, 8.5, Stroke::new(1.5, if now { ACCENT } else { LEADER }));
+            }
+            p.text(pos2(r.left() + 42.0, r.top() + 20.0), Align2::LEFT_CENTER, *title, font(13.5, Weight::Regular), if done || now { TEXT } else { TEXT2 });
+            p.text(pos2(r.left() + 42.0, r.top() + 38.0), Align2::LEFT_CENTER, *sub, font(12.0, Weight::Regular), TEXT3);
+            let kw = combo_width(&p, keys);
+            paint_combo(&p, pos2(r.right() - 12.0 - kw, r.top() + 20.0), keys, if now { KeyTone::Accent } else { KeyTone::Quiet });
+        }
+        // the practice line
+        let demo = Rect::from_min_size(pos2(area.left() + list_w + 24.0, area.top()), vec2(326.0, 200.0));
+        p.rect_filled(demo, CornerRadius::same(11), SUNK);
+        p.rect_stroke(demo, CornerRadius::same(11), Stroke::new(1.0, LINE), StrokeKind::Inside);
+        let head = Rect::from_min_size(demo.min, vec2(demo.width(), 46.0));
+        p.line_segment([head.left_bottom(), head.right_bottom()], Stroke::new(1.0, LINE));
+        let scoped = self.practice[1] && !self.practice[3];
+        let mut x = head.left() + 14.0;
+        if scoped {
+            x = paint_scope_token(&p, pos2(x, head.center().y), &Scope { module: Module::Clipboard, label: "Clipboard" }) + 8.0;
+        }
+        let q = if self.practice_text.is_empty() && !scoped { "clip" } else { self.practice_text.as_str() };
+        let g = p.layout_no_wrap(q.to_owned(), font(15.0, Weight::Regular), TEXT);
+        let gw = g.size().x;
+        p.galley(pos2(x, head.center().y - g.size().y / 2.0), g, TEXT);
+        p.rect_filled(Rect::from_center_size(pos2(x + gw + 2.0, head.center().y), vec2(2.0, 17.0)), CornerRadius::same(1), ACCENT);
+        let row = Rect::from_min_size(pos2(demo.left(), head.bottom() + 8.0), vec2(demo.width(), 38.0));
+        if self.practice[2] && !self.practice[3] {
+            paint_section(&p, Rect::from_min_size(pos2(demo.left() - 4.0, head.bottom()), vec2(demo.width(), 26.0)), "Actions");
+            for (i, (g, t)) in [("clipboard", "Paste to Active App"), ("copy", "Copy to Clipboard")].iter().enumerate() {
+                let rr = Rect::from_min_size(pos2(demo.left(), head.bottom() + 28.0 + i as f32 * 38.0), vec2(demo.width(), 38.0));
+                paint_row(&p, rr, &RowIcon::Bare(g), &RowSpec { title: t, ..Default::default() }, i == 0, false);
+            }
+        } else {
+            let (icon, title) = if scoped { (RowIcon::Neutral("text"), "git rebase -i origin/main") } else { (RowIcon::Module(Module::Clipboard), "Clipboard History") };
+            paint_row(&p, row, &icon, &RowSpec { title, mono: scoped, ..Default::default() }, true, false);
+        }
+        p.text(pos2(demo.left() + 14.0, demo.bottom() - 16.0), Align2::LEFT_CENTER, "Practice — nothing here runs", font(11.5, Weight::Regular), TEXT3);
+    }
+
+    fn ob_permissions(&mut self, ui: &mut Ui) {
+        Self::eyebrow(ui, 4, "Permissions", "Only what each module needs", "Each permission names the modules it unlocks, so you know what you're saying yes to.");
+        ui.add_space(16.0);
+        let ax = platform::accessibility_allowed();
+        let mut open_ax = false;
+        srow(ui, "Accessibility", "Window Management moves windows; Clipboard pastes for you", |ui| {
+            if ax {
+                allowed(ui);
+            } else if primary_button(ui, "Allow", &[]).clicked() {
+                open_ax = true;
+            }
+        });
+        if open_ax {
+            system::open(platform::ACCESSIBILITY_SETTINGS);
+        }
+        let folders = self.status.folders;
+        let mut ask_folders = false;
+        srow(ui, "Files & Folders", "File Search reads Desktop, Documents, Downloads", |ui| {
+            if folders == Some(true) {
+                allowed(ui);
+            } else if ghost_button(ui, if folders == Some(false) { "Try again" } else { "Allow" }, &[]).clicked() {
+                ask_folders = true;
+            }
+        });
+        if ask_folders {
+            self.status.folders = Some(platform::folders_readable());
+        }
+        let mut login = self.status.login;
+        srow(ui, "Open at login", "Start Wispbar quietly when you log in", |ui| {
+            if toggle(ui, &mut login).changed() && platform::set_open_at_login(login).is_ok() {
+                self.status.login = login;
+            }
+        });
+        let mut prefs = self.data.prefs.clone();
+        srow(ui, "Skip private clipboard items", "Copies that password managers mark as private are never kept", |ui| {
+            toggle(ui, &mut prefs.skip_private);
+        });
+        self.set_prefs(prefs);
+        ui.add_space(14.0);
+        ui.label(egui::RichText::new("Skipping one only turns off the module it unlocks. Window moves and paste then fall back to copying.").font(font(12.5, Weight::Regular)).color(TEXT3));
+        claim_to(ui, ui.cursor().top());
+    }
+
+    fn ob_try(&mut self, ui: &mut Ui) {
+        let w = ui.available_width();
+        let spec = self.data.hotkeys.get("toggle").cloned().unwrap_or_else(|| "alt+space".into());
+        let label = spec_label(&spec);
+        let (r, _) = ui.allocate_exact_size(vec2(w, 440.0), Sense::hover());
+        let p = ui.painter();
+        let c = r.center().x;
+        p.text(pos2(c, r.top() + 8.0), Align2::CENTER_CENTER, "05 — TRY IT", mono(11.5), ACCENT);
+        p.text(pos2(c, r.top() + 44.0), Align2::CENTER_CENTER, "Open Wispbar from anywhere", font(30.0, Weight::Semibold), TEXT);
+        p.text(pos2(c, r.top() + 80.0), Align2::CENTER_CENTER, format!("Press {label}. This window closes and the line opens where you are."), font(14.0, Weight::Regular), TEXT2);
+        let keys = spec_keys(&spec);
+        let widths: Vec<f32> = keys.iter().map(|k| if k == "space" { 260.0 } else { 96.0 }).collect();
+        let total: f32 = widths.iter().sum::<f32>() + 24.0 * (keys.len().saturating_sub(1)) as f32;
+        let mut x = c - total / 2.0;
+        for (i, k) in keys.iter().enumerate() {
+            if i > 0 {
+                p.text(pos2(x + 12.0, r.top() + 160.0), Align2::CENTER_CENTER, "+", font(18.0, Weight::Regular), TEXT3);
+                x += 24.0;
+            }
+            let sym = match k.as_str() {
+                "⌘" => Some("key-cmd"),
+                "⌥" => Some("key-option"),
+                "⌃" => Some("key-control"),
+                "⇧" => Some("key-shift"),
+                _ => None,
+            };
+            let word = match k.as_str() {
+                "⌘" => "command",
+                "⌥" => "option",
+                "⌃" => "control",
+                "⇧" => "shift",
+                other => other,
+            };
+            big_key(p, Rect::from_min_size(pos2(x, r.top() + 120.0), vec2(widths[i], 80.0)), sym, word, i + 1 < keys.len());
+            x += widths[i];
+        }
+        // the receipt
+        let rec = Rect::from_center_size(pos2(c, r.top() + 330.0), vec2(380.0, 190.0));
+        p.rect_filled(rec, CornerRadius::same(10), SUNK);
+        p.rect_stroke(rec, CornerRadius::same(10), Stroke::new(1.0, LINE), StrokeKind::Inside);
+        p.text(rec.left_top() + vec2(18.0, 20.0), Align2::LEFT_CENTER, "YOUR SETUP", mono(11.0), TEXT3);
+        let rows = [
+            ("Hotkey", label.clone()),
+            ("Modules", format!("{} of 7 on", 7 - self.data.disabled.len())),
+            ("Accessibility", if platform::accessibility_allowed() { "Allowed".into() } else { "Not yet".into() }),
+            ("Files & Folders", match self.status.folders { Some(true) => "Allowed".into(), _ => "Not yet".into() }),
+            ("Clipboard", self.data.clipboard_keep.replace("P1W", "1 week").replace("P1D", "1 day").replace("P1M", "1 month").replace("P3M", "3 months").replace("unlimited", "Forever")),
+            ("Open at login", if self.status.login { "On".into() } else { "Off".into() }),
+        ];
+        for (i, (a, b)) in rows.iter().enumerate() {
+            let y = rec.top() + 46.0 + i as f32 * 24.0;
+            let ga = p.layout_no_wrap((*a).to_owned(), font(12.5, Weight::Regular), TEXT2);
+            let aw = ga.size().x;
+            p.galley(pos2(rec.left() + 18.0, y - ga.size().y / 2.0), ga, TEXT2);
+            let gb = p.layout_no_wrap(b.clone(), mono(12.0), TEXT);
+            let bx = rec.right() - 18.0 - gb.size().x;
+            p.galley(pos2(bx, y - gb.size().y / 2.0), gb, TEXT);
+            leader(p, rec.left() + 18.0 + aw + 8.0, bx - 8.0, y + 1.0, EDGE);
+        }
+    }
+}
+
+fn allowed(ui: &mut Ui) {
+    let (r, _) = ui.allocate_exact_size(vec2(92.0, 22.0), Sense::hover());
+    let p = ui.painter();
+    paint_check(p, pos2(r.left() + 9.0, r.center().y), 18.0);
+    p.text(pos2(r.left() + 24.0, r.center().y), Align2::LEFT_CENTER, "Allowed", font(13.0, Weight::Regular), ACCENT);
+}

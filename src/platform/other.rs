@@ -1,17 +1,39 @@
 //! Stand-ins for non-macOS builds: the launcher behaves like a normal window.
 
-use super::Signal;
+use super::{HotkeyAction, Signal};
 use eframe::egui;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, Sender};
+use std::sync::Arc;
 
-pub struct Hotkeys {
-    pub report: String,
-}
+pub struct Hotkeys;
 
 impl Hotkeys {
     pub fn start(_ctx: egui::Context, _tx: Sender<Signal>) -> Option<Hotkeys> {
         None
     }
+    pub fn apply(&self, _bindings: &[(String, HotkeyAction)]) -> (String, Vec<String>) {
+        (String::new(), vec![])
+    }
+}
+
+pub fn set_panel_open(_open: bool) {}
+pub fn set_upper_third(_upper: bool) {}
+pub fn set_floating(_floating: bool) {}
+pub fn center_window() {}
+pub fn accessibility_allowed() -> bool {
+    false
+}
+pub fn spotlight_uses_cmd_space() -> Option<bool> {
+    None
+}
+pub const ACCESSIBILITY_SETTINGS: &str = "";
+pub const KEYBOARD_SHORTCUTS_SETTINGS: &str = "";
+pub fn open_at_login() -> bool {
+    false
+}
+pub fn set_open_at_login(_on: bool) -> Result<(), String> {
+    Err("Only on macOS".into())
 }
 
 pub fn configure_window() -> bool {
@@ -26,7 +48,7 @@ pub fn is_active() -> bool {
     true
 }
 
-pub fn watch_pasteboard(ctx: egui::Context) -> Receiver<String> {
+pub fn watch_pasteboard(ctx: egui::Context, _skip_private: Arc<AtomicBool>) -> Receiver<String> {
     crate::system::watch_clipboard(ctx)
 }
 

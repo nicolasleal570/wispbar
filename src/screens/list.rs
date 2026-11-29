@@ -261,7 +261,7 @@ impl App {
             Act::Note(_) => (String::new(), None, it.accessory.clone(), false),
             Act::Quicklink(_, arg) => (if arg.as_deref().is_some_and(|a| !a.is_empty()) { it.subtitle.clone() } else { domain(&it.subtitle) }, None, String::new(), false),
             Act::Win(_) if self.view == View::Windows => (String::new(), None, String::new(), false),
-            _ => (it.subtitle.clone(), crate::default_alias(&it.id).map(str::to_string), String::new(), false),
+            _ => (it.subtitle.clone(), if self.data.prefs.show_aliases { self.alias_for(&it.id) } else { None }, String::new(), false),
         };
         (icon, subtitle, alias, accessory, mono)
     }

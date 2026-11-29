@@ -81,6 +81,34 @@ pub struct Settings {
     pub cycle_sizes: bool,
 }
 
+static LIVE: std::sync::RwLock<Settings> = std::sync::RwLock::new(SETTINGS);
+
+/// Settings › Windows: gaps, step, Almost Maximize and cycling, used by every command run after this.
+pub fn set_settings(s: Settings) {
+    if let Ok(mut l) = LIVE.write() {
+        *l = s;
+    }
+}
+
+fn live() -> Settings {
+    LIVE.read().map(|s| *s).unwrap_or(SETTINGS)
+}
+
+/// Remembers the last frames for Restore and cycling when a command runs from a hotkey.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+static HOTKEY_STATE: std::sync::Mutex<Option<State>> = std::sync::Mutex::new(None);
+
+/// Runs window command `i` for a system-wide shortcut (the launcher is hidden). Blocking.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn run_from_hotkey(i: usize) {
+    let cmds = commands();
+    let Some(cmd) = cmds.get(i) else { return };
+    if let Ok(mut st) = HOTKEY_STATE.lock() {
+        let st = st.get_or_insert_with(State::default);
+        let _ = execute(cmd, st);
+    }
+}
+
 /// Defaults from the mechanics sheet.
 pub const SETTINGS: Settings = Settings { inner_gap: 0.0, outer_gap: 0.0, step: 32.0, almost: 0.9, cycle_sizes: true };
 /// Reasonable Size: 60% of the screen, at most 1024 x 900.
@@ -428,7 +456,7 @@ pub fn execute(cmd: &WinCmd, st: &mut State) -> Result<String, String> {
             e
         }
     })?;
-    let target = compute(cmd, &app, win, &screens, &SETTINGS, st).ok_or_else(|| "Nothing to do".to_string())?;
+    let target = compute(cmd, &app, win, &screens, &live(), st).ok_or_else(|| "Nothing to do".to_string())?;
     set_frame(&app, target)?;
     Ok(format!("{} — {}", cmd.title, app))
 }

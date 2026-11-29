@@ -31,7 +31,7 @@ fn key_list(k: &str) -> Vec<String> {
 impl App {
     pub(crate) fn filtered_actions(&self, it: &Item) -> Vec<(&'static str, &'static str, ActionId)> {
         let q = self.action_query.trim().to_lowercase();
-        App::actions_for(it).into_iter().filter(|a| q.is_empty() || a.0.to_lowercase().contains(&q)).collect()
+        self.actions_for(it).into_iter().filter(|a| q.is_empty() || a.0.to_lowercase().contains(&q)).collect()
     }
 
     pub(crate) fn actions_height(&self, it: &Item) -> f32 {

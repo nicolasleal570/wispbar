@@ -322,9 +322,35 @@ const UNITS: &[(&[&str], Dim, f64, &str)] = &[
     (&["k", "kelvin"], Dim::Temp, 2.0, "Kelvin"),
 ];
 
+static REM_RATE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static HOURS_RATE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Settings › General: pixels per rem and hours in a work day.
+pub fn set_rates(rem_px: f64, work_hours: f64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    REM_RATE.store(rem_px.to_bits(), Relaxed);
+    HOURS_RATE.store(work_hours.to_bits(), Relaxed);
+}
+
+fn rate(cell: &std::sync::atomic::AtomicU64, default: f64) -> f64 {
+    let v = f64::from_bits(cell.load(std::sync::atomic::Ordering::Relaxed));
+    if v > 0.0 {
+        v
+    } else {
+        default
+    }
+}
+
 fn unit(name: &str) -> Option<(Dim, f64, &'static str)> {
     let n = name.trim().to_lowercase();
-    UNITS.iter().find(|u| u.0.contains(&n.as_str())).map(|u| (u.1, u.2, u.3))
+    UNITS.iter().find(|u| u.0.contains(&n.as_str())).map(|u| {
+        let factor = match u.3 {
+            "REM" => rate(&REM_RATE, REM_PX),
+            "Work Days" => rate(&HOURS_RATE, WORK_HOURS) * 3600.0,
+            _ => u.2,
+        };
+        (u.1, factor, u.3)
+    })
 }
 
 fn to_kelvin(v: f64, k: f64) -> f64 {
