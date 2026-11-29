@@ -229,6 +229,11 @@ extern "C" {
     fn AXIsProcessTrusted() -> bool;
 }
 
+/// System Settings › Accessibility › Display › Reduce motion.
+pub fn reduce_motion() -> bool {
+    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
 /// Whether macOS lets Wispbar move windows and type into other apps.
 pub fn accessibility_allowed() -> bool {
     // SAFETY: a plain query with no arguments.

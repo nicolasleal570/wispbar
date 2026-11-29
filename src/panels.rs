@@ -156,20 +156,32 @@ impl App {
                     self.shortcut_note = Some(format!("{} opens Wispbar. Pick another.", spec_label(&spec)));
                     continue;
                 }
-                self.data.hotkeys.remove(other);
+                // another command has it: ask in place, Replace (↵) or Cancel (esc)
+                self.conflict = Some((id.clone(), spec, other.clone()));
+                self.stop_recording();
+                return;
             }
             self.data.hotkeys.insert(id.clone(), spec.clone());
             self.dirty = true;
             self.stop_recording();
-            if let Some(other) = taken.first() {
-                let note = format!("{} moved here from {}.", spec_label(&spec), self.command_name(other));
-                self.shortcut_note = Some(note);
-            }
             return;
         }
     }
 
-    fn command_name(&self, id: &str) -> String {
+    /// Replace: the shortcut moves to the command being recorded. Cancel: nothing changes.
+    pub(crate) fn resolve_conflict(&mut self, replace: bool) {
+        let Some((id, spec, other)) = self.conflict.take() else { return };
+        if replace {
+            self.data.hotkeys.remove(&other);
+            self.data.hotkeys.insert(id.clone(), spec.clone());
+            self.dirty = true;
+            self.apply_hotkeys();
+            let msg = format!("{} moved to {}", spec_label(&spec), self.command_name(&id));
+            self.toast(msg, true);
+        }
+    }
+
+    pub(crate) fn command_name(&self, id: &str) -> String {
         if id == "toggle" {
             return "Open Wispbar".into();
         }
@@ -204,6 +216,15 @@ impl App {
             }
         }
         self.refresh_status();
+        if self.conflict.is_some() {
+            let consume = |k: Key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
+            if consume(Key::Enter) {
+                self.resolve_conflict(true);
+            } else if consume(Key::Escape) {
+                self.resolve_conflict(false);
+            }
+            return;
+        }
         if self.recording.is_some() {
             self.capture_recording(ctx);
             return;
@@ -219,6 +240,42 @@ impl App {
             return;
         }
         let editing = ctx.memory(|m| m.focused().is_some());
+        // rows: ↑↓ or ⌃J/⌃K move, Space (↵ in Settings) works the row, ←→ step a choice, ⌘R records, A edits an alias
+        let rows_here = match self.panel {
+            Some(Panel::Settings(_)) => true,
+            Some(Panel::Onboarding(s)) => s == 3 || s == 4,
+            None => false,
+        };
+        if rows_here && self.kb_rows > 0 {
+            use crate::ui::kbnav::Nav;
+            if crate::nav_down(ctx) {
+                self.kb_focus = Some(self.kb_focus.map_or(0, |f| (f + 1).min(self.kb_rows - 1)));
+                self.kb_moved = true;
+                ctx.memory_mut(|m| m.stop_text_input());
+            } else if crate::nav_up(ctx) {
+                self.kb_focus = Some(self.kb_focus.map_or(0, |f| f.saturating_sub(1)));
+                self.kb_moved = true;
+                ctx.memory_mut(|m| m.stop_text_input());
+            } else if self.kb_focus.is_some() && !editing {
+                let settings = matches!(self.panel, Some(Panel::Settings(_)));
+                if consume(Key::Space, Modifiers::NONE) || (settings && consume(Key::Enter, Modifiers::NONE)) {
+                    self.kb_action = Some(Nav::Activate);
+                } else if consume(Key::ArrowRight, Modifiers::NONE) {
+                    self.kb_action = Some(Nav::Next);
+                } else if consume(Key::ArrowLeft, Modifiers::NONE) {
+                    self.kb_action = Some(Nav::Prev);
+                } else if consume(Key::R, Modifiers::COMMAND) {
+                    self.kb_action = Some(Nav::Record);
+                } else if consume(Key::A, Modifiers::NONE) {
+                    self.kb_action = Some(Nav::Alias);
+                    // the letter that asked for the field isn't typed into it
+                    ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(_))));
+                }
+                if self.kb_action.is_some() {
+                    ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(t) if t == " ")));
+                }
+            }
+        }
         match self.panel {
             Some(Panel::Settings(tab)) => {
                 if consume(Key::W, Modifiers::COMMAND) || (!editing && consume(Key::Escape, Modifiers::NONE)) {
@@ -244,6 +301,10 @@ impl App {
             Some(Panel::Onboarding(step)) => {
                 if step == 2 {
                     self.practice_keys(ctx);
+                }
+                if step == 1 && consume(Key::R, Modifiers::COMMAND) {
+                    self.start_recording("toggle");
+                    return;
                 }
                 if consume(Key::OpenBracket, Modifiers::COMMAND) && step > 0 {
                     self.panel = Some(Panel::Onboarding(step - 1));

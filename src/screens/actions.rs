@@ -5,7 +5,18 @@ use crate::ui::theme::*;
 use crate::{ActionId, App, Item};
 use eframe::egui::{self, vec2, CornerRadius, Rect, Sense, Stroke, StrokeKind, UiBuilder};
 
+fn is_destructive(id: ActionId) -> bool {
+    matches!(id, ActionId::Delete | ActionId::ClearAll)
+}
+
+fn has_danger_section(acts: &[(&str, &str, ActionId)]) -> bool {
+    acts.iter().enumerate().any(|(i, a)| is_destructive(a.2) && i > 0 && !is_destructive(acts[i - 1].2))
+}
+
 fn action_glyph(label: &str, id: ActionId) -> &'static str {
+    if id == ActionId::Record {
+        return "keyboard";
+    }
     if matches!(id, ActionId::Delete | ActionId::ClearAll) {
         return "trash";
     }
@@ -38,7 +49,9 @@ impl App {
     }
 
     pub(crate) fn actions_height(&self, it: &Item) -> f32 {
-        8.0 + ROW_H + 4.0 + SECTION_H + self.filtered_actions(it).len().max(1) as f32 * ROW_H + 10.0
+        let acts = self.filtered_actions(it);
+        let danger = if has_danger_section(&acts) { SECTION_H } else { 0.0 };
+        8.0 + ROW_H + 4.0 + SECTION_H + acts.len().max(1) as f32 * ROW_H + danger + 10.0
     }
 
     pub(crate) fn draw_actions(&mut self, ui: &mut egui::Ui, body: Rect, it: &Item) {
@@ -65,6 +78,11 @@ impl App {
             let (r, _) = ui.allocate_exact_size(vec2(w, SECTION_H), Sense::hover());
             paint_section(ui.painter(), r, if acts.is_empty() { "No matching actions" } else { "Actions" });
             for (i, (label, key, id)) in acts.iter().enumerate() {
+                // destructive actions sit apart, under their own label
+                if is_destructive(*id) && i > 0 && !is_destructive(acts[i - 1].2) {
+                    let (r, _) = ui.allocate_exact_size(vec2(w, SECTION_H), Sense::hover());
+                    paint_section(ui.painter(), r, "Danger");
+                }
                 let (r, resp) = ui.allocate_exact_size(vec2(w, ROW_H), Sense::click());
                 let keys = key_list(key);
                 let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
@@ -83,6 +101,11 @@ impl App {
                     selected,
                     resp.hovered(),
                 );
+                let spoken = if key.is_empty() { label.to_string() } else { format!("{label}, {}", crate::ui::a11y_keys(key)) };
+                crate::ui::a11y::option(&resp, &spoken, selected);
+                if selected {
+                    self.a11y_active = Some(resp.id);
+                }
                 if resp.hovered() && ui.input(|i| i.pointer.delta() != vec2(0.0, 0.0)) {
                     self.action_sel = i;
                 }

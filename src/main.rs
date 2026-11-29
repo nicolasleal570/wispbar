@@ -231,6 +231,8 @@ enum ActionId {
     Delete,
     ClearAll,
     Edit,
+    /// Record a system-wide shortcut for the item (window layouts).
+    Record,
 }
 
 fn glyph_item(id: &str, title: &str, subtitle: &str, m: Module, act: Act) -> Item {
@@ -385,6 +387,21 @@ struct App {
     skip_private: Arc<std::sync::atomic::AtomicBool>,
     /// False in tests: nothing is written to the user's data file.
     persist: bool,
+    /// The list and query the selection highlight last glided in; a change snaps it instead.
+    glide_key: String,
+    /// The Settings tab or onboarding step on screen, when it arrived, and which way it slides in.
+    page_seen: Option<Panel>,
+    page_since: f64,
+    page_dir: f32,
+    /// The row VoiceOver reads as focused: the selected one, set while the list is drawn.
+    a11y_active: Option<egui::Id>,
+    /// Keyboard focus among Settings and onboarding rows, the key for it this frame, how many rows there are.
+    kb_focus: Option<usize>,
+    kb_action: Option<ui::kbnav::Nav>,
+    kb_moved: bool,
+    kb_rows: usize,
+    /// A recorded shortcut another command already uses: (command, shortcut, the other command), waiting for Replace or Cancel.
+    conflict: Option<(String, String, String)>,
 }
 
 /// What `App::build` needs from the outside world; tests pass empty ones.
@@ -482,9 +499,20 @@ impl App {
             practice: screens::Practice::default(),
             skip_private: w.skip_private,
             persist: true,
+            glide_key: String::new(),
+            page_seen: None,
+            page_since: 0.0,
+            page_dir: 0.0,
+            a11y_active: None,
+            kb_focus: None,
+            kb_action: None,
+            kb_moved: false,
+            kb_rows: 0,
+            conflict: None,
         };
         app.apply_prefs();
         app.apply_hotkeys();
+        ui::motion::set_reduced(platform::reduce_motion());
         app
     }
 
@@ -671,27 +699,27 @@ impl App {
                         older.push(it)
                     }
                 }
-                vec![Section { title: "Today".into(), items: t }, Section { title: "Earlier".into(), items: older }]
+                vec![Section { title: counted("Today", t.len()), items: t }, Section { title: counted("Earlier", older.len()), items: older }]
             }
             View::Notes => {
                 let mut notes = self.data.notes.clone();
                 notes.sort_by(|a, b| b.modified.cmp(&a.modified));
-                let items = notes
+                let items: Vec<Item> = notes
                     .iter()
                     .filter(|n| q.is_empty() || n.body.to_lowercase().contains(&q))
                     .map(|n| Item {
                         id: n.id.clone(),
                         title: n.title(),
-                        subtitle: String::new(),
+                        subtitle: note_preview(&n.body),
                         accessory: relative_time(n.modified),
                         icon: Icon::Row(RowIcon::Module(Module::Notes)),
                         act: Act::Note(n.id.clone()),
                     })
                     .collect();
-                vec![Section { title: "Notes".into(), items }]
+                vec![Section { title: counted("Notes", items.len()), items }]
             }
             View::Snippets => {
-                let items = self
+                let items: Vec<Item> = self
                     .data
                     .snippets
                     .iter()
@@ -705,17 +733,17 @@ impl App {
                         act: Act::Snippet(s.id.clone()),
                     })
                     .collect();
-                vec![Section { title: "Snippets".into(), items }]
+                vec![Section { title: counted("Snippets", items.len()), items }]
             }
             View::Quicklinks => {
-                let items = self
+                let items: Vec<Item> = self
                     .data
                     .quicklinks
                     .iter()
                     .filter(|l| q.is_empty() || match_tier(&l.name, &l.link, &q).is_some())
                     .map(|l| quicklink_item(l, None))
                     .collect();
-                vec![Section { title: "Quicklinks".into(), items }]
+                vec![Section { title: counted("Quicklinks", items.len()), items }]
             }
             View::Windows => {
                 let groups = ["Halves", "Thirds", "Fourths", "Quarters", "Sixths", "Size", "Move"];
@@ -729,7 +757,7 @@ impl App {
                 out
             }
             View::QuicklinkArg(id) => {
-                let items = self
+                let items: Vec<Item> = self
                     .data
                     .quicklinks
                     .iter()
@@ -894,11 +922,11 @@ impl App {
         // actions that finish the job hand the keyboard back to the app behind
         let terminal = match (&act, how) {
             (Act::Go(_) | Act::CreateNote | Act::Suggest(_) | Act::Settings, _) => false,
-            (_, ActionId::Delete | ActionId::ClearAll | ActionId::Edit) => false,
+            (_, ActionId::Delete | ActionId::ClearAll | ActionId::Edit | ActionId::Record) => false,
             (Act::Note(_), ActionId::Primary) => false,
             _ => true,
         };
-        if !item.id.is_empty() && !matches!(how, ActionId::Delete | ActionId::ClearAll | ActionId::Edit) {
+        if !item.id.is_empty() && !matches!(how, ActionId::Delete | ActionId::ClearAll | ActionId::Edit | ActionId::Record) {
             self.data.visit(&item.id);
             self.dirty = true;
         }
@@ -927,6 +955,15 @@ impl App {
             (Act::Suggest(s), _) => {
                 self.query = s;
                 self.sel = 0;
+            }
+            (Act::Win(i), ActionId::Record) => {
+                if let Some((key, title)) = self.win_cmds.get(i).map(|c| (c.key, c.title)) {
+                    let id = format!("window.{key}");
+                    self.actions_open = false;
+                    self.enter_panel(Panel::Settings(4));
+                    self.settings_filter = title.to_string();
+                    self.start_recording(&id);
+                }
             }
             (Act::Win(i), _) => self.run_window(i),
             (Act::Quicklink(id, _), ActionId::Edit) => {
@@ -1064,7 +1101,7 @@ impl App {
             Act::App(_) => vec![("Open Application", "↵", Primary), ("Show in Finder", "⌘↵", Reveal), ("Copy Path", "⇧⌘C", CopyPath)],
             Act::File(_) => vec![("Open", "↵", Primary), ("Show in Finder", "⌘↵", Secondary), ("Copy Path", "⇧⌘C", CopyPath)],
             Act::Go(_) | Act::CreateNote => vec![("Open Command", "↵", Primary)],
-            Act::Win(_) => vec![("Run Command", "↵", Primary)],
+            Act::Win(_) => vec![("Apply Layout", "↵", Primary), ("Record Shortcut", "⌘R", Record)],
             Act::Calc(_) => vec![("Copy Answer", "↵", Primary)],
             Act::Suggest(_) => vec![("Use Suggestion", "↵", Primary)],
             Act::Settings => vec![("Open Settings", "↵", Primary)],
@@ -1238,18 +1275,40 @@ fn clip_item(i: usize, text: &str) -> Item {
     Item { id: String::new(), title: first, subtitle: String::new(), accessory: String::new(), icon, act: Act::Clip(i) }
 }
 
+/// A section label with its count: "Today · 24".
+fn counted(title: &str, n: usize) -> String {
+    format!("{title} · {n}")
+}
+
+/// The first line of a note's body after its title, without markdown marks: the row's preview.
+fn note_preview(body: &str) -> String {
+    body.lines()
+        .map(|l| l.trim().trim_start_matches('#').trim_start_matches(['-', '*']).trim().trim_start_matches("[ ]").trim_start_matches("[x]").trim())
+        .filter(|l| !l.is_empty())
+        .nth(1)
+        .unwrap_or("")
+        .to_string()
+}
+
 fn relative_time(ts: i64) -> String {
     let d = store::now() - ts;
+    let local = |t: i64| chrono::DateTime::from_timestamp(t, 0).map(|t| t.with_timezone(&chrono::Local));
     if d < 60 {
         "Just now".into()
     } else if d < 3600 {
-        format!("{} min ago", d / 60)
+        format!("{} min", d / 60)
     } else if d < 86_400 {
-        format!("{} h ago", d / 3600)
+        format!("{} h", d / 3600)
     } else {
-        chrono::DateTime::from_timestamp(ts, 0)
-            .map(|t| t.with_timezone(&chrono::Local).format("%-d %b %Y").to_string())
-            .unwrap_or_default()
+        let (Some(then), Some(now)) = (local(ts), local(store::now())) else { return String::new() };
+        let days = (now.date_naive() - then.date_naive()).num_days();
+        if days == 1 {
+            "Yesterday".into()
+        } else if then.format("%Y").to_string() == now.format("%Y").to_string() {
+            then.format("%b %-d").to_string()
+        } else {
+            then.format("%b %-d, %Y").to_string()
+        }
     }
 }
 
@@ -1371,6 +1430,8 @@ impl App {
                     self.was_focused = None;
                 }
                 platform::Signal::Shown => {
+                    // the setting may have changed while Wispbar was hidden
+                    ui::motion::set_reduced(platform::reduce_motion());
                     // back after a while: start fresh at the top
                     if self.hidden_at.is_some_and(|t| t.elapsed() > Duration::from_secs(90)) {
                         self.reset_to_root();
@@ -1551,6 +1612,31 @@ impl App {
         if consume(Key::Comma, Modifiers::COMMAND) {
             self.enter_panel(Panel::Settings(0));
             return;
+        }
+        // ⌘N makes a new one in Notes, Snippets and Quicklinks
+        if !self.actions_open && consume(Key::N, Modifiers::COMMAND) {
+            match self.view {
+                View::Notes => self.create_note(),
+                View::Snippets => self.go(View::CreateSnippet),
+                View::Quicklinks => self.go(View::CreateQuicklink),
+                _ => {}
+            }
+            return;
+        }
+        // ⌥1–9 jumps to an emoji category
+        if self.view == View::Emoji && !self.actions_open {
+            let digits = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+            if let Some(n) = digits.iter().position(|k| consume(*k, Modifiers::ALT)) {
+                // ⌥ digits also type a symbol; it isn't meant for the search line
+                ctx.input_mut(|i| i.events.retain(|e| !matches!(e, Event::Text(_))));
+                let list = self.emoji_list(ctx);
+                let starts: Vec<usize> = (0..list.len()).filter(|&i| i == 0 || list[i].2 != list[i - 1].2).collect();
+                if let Some(&start) = starts.get(n) {
+                    self.sel = start;
+                    self.sel_moved = true;
+                }
+                return;
+            }
         }
         if consume(Key::K, Modifiers::COMMAND) {
             self.actions_open = !self.actions_open && selected.is_some();

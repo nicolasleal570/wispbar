@@ -1,7 +1,7 @@
 //! First-run setup: a window whose left rail is the "setup ledger", filling in as you go.
 
 use super::hotkeys::{spec_keys, spec_label};
-use super::settings::{claim_to, srow};
+use super::settings::{claim_to, srow_icon_note};
 use crate::ui::components::*;
 use crate::ui::theme::*;
 use crate::{platform, system, App, Panel};
@@ -83,9 +83,13 @@ impl App {
             };
             leader(p, r.left() + 40.0 + lw + 8.0, vx - 8.0, cy + 1.0, if now { LEADER } else { EDGE });
         }
-        let note = "Change any of this later in Settings";
-        let g = line(p, note, font(12.0, Weight::Regular), TEXT3, rect.width() - 44.0);
-        p.galley(pos2(rect.left() + 22.0, rect.bottom() - 34.0), g, TEXT3);
+        let g = line(p, "Every line can be changed later in", font(12.0, Weight::Regular), TEXT3, rect.width() - 44.0);
+        p.galley(pos2(rect.left() + 22.0, rect.bottom() - 48.0), g, TEXT3);
+        let g = p.layout_no_wrap("Settings".to_owned(), font(12.0, Weight::Regular), TEXT3);
+        let gw = g.size().x;
+        let y = rect.bottom() - 26.0;
+        p.galley(pos2(rect.left() + 22.0, y - g.size().y / 2.0), g, TEXT3);
+        paint_combo(p, pos2(rect.left() + 22.0 + gw + 8.0, y), &["⌘", ","], KeyTone::Quiet);
     }
 
     fn eyebrow(ui: &mut Ui, n: usize, t: &str, title: &str, sub: &str) {
@@ -96,7 +100,8 @@ impl App {
         ui.label(egui::RichText::new(sub).font(font(14.0, Weight::Regular)).color(TEXT2));
     }
 
-    pub(crate) fn draw_onboarding(&mut self, ui: &mut Ui, rect: Rect, step: usize) {
+    /// `t`: how far this step has faded in; `shift`: how far it still has to slide (pt, signed).
+    pub(crate) fn draw_onboarding(&mut self, ui: &mut Ui, rect: Rect, step: usize, t: f32, shift: f32) {
         let p = ui.painter().clone();
         let bottom = Rect::from_min_max(pos2(rect.left(), rect.bottom() - BOTTOM_H), rect.max);
         let (content, left) = if step == 0 {
@@ -109,8 +114,9 @@ impl App {
             self.rail(ui, r, step);
         }
         let inner = content.shrink2(vec2(44.0, 0.0));
-        let inner = Rect::from_min_max(pos2(inner.left(), inner.top() + 40.0), inner.max);
+        let inner = Rect::from_min_max(pos2(inner.left(), inner.top() + 40.0), inner.max).translate(vec2(shift, 0.0));
         ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
+            ui.multiply_opacity(t);
             ui.spacing_mut().item_spacing.y = 0.0;
             match step {
                 0 => self.ob_welcome(ui),
@@ -119,7 +125,7 @@ impl App {
                 3 => {
                     Self::eyebrow(ui, 3, "Modules", "Your toolkit", "Switch off what you won't use. Aliases and shortcuts open a module straight from the line.");
                     ui.add_space(20.0);
-                    self.module_rows(ui);
+                    self.module_rows(ui, true);
                 }
                 4 => self.ob_permissions(ui),
                 _ => self.ob_try(ui),
@@ -253,6 +259,7 @@ impl App {
         if spot {
             let btn = Rect::from_min_size(pos2(b.right() - 190.0, b.center().y - 15.0), vec2(176.0, 30.0));
             let resp = ui.interact(btn, ui.id().with("open-kb"), Sense::click());
+            crate::ui::a11y::button(&resp, "Open Keyboard Shortcuts");
             p.rect_filled(btn, CornerRadius::same(7), if resp.hovered() { SELECT } else { CONTROL_FILL });
             p.text(btn.center(), Align2::CENTER_CENTER, "Open Keyboard Shortcuts", font(12.5, Weight::Medium), TEXT);
             if resp.clicked() {
@@ -269,6 +276,7 @@ impl App {
                 let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
                 let w = combo_width(ui.painter(), &refs) + 20.0;
                 let (r, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
+                crate::ui::a11y::tab(&resp, &crate::ui::a11y_keys(&spec_label(choice)), spec == choice);
                 let on = spec == choice;
                 let fill = match (on, resp.hovered()) {
                     (true, _) => ACCENT_FAINT,
@@ -290,7 +298,9 @@ impl App {
             } else {
                 let custom = !spec.is_empty() && !["cmd+space", "alt+space", "ctrl+space"].contains(&spec.as_str());
                 let g = ui.painter().layout_no_wrap(if custom { "Change…" } else { "Other…" }.to_owned(), font(12.5, Weight::Regular), TEXT2);
-                let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 24.0, 30.0), Sense::click());
+                let kw = combo_width(ui.painter(), &["⌘", "R"]);
+                let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 32.0 + kw, 30.0), Sense::click());
+                crate::ui::a11y::button(&resp, if custom { "Change shortcut" } else { "Other shortcut" });
                 let fill = match (custom, resp.hovered()) {
                     (true, _) => ACCENT_FAINT,
                     (false, true) => RAISED,
@@ -299,6 +309,7 @@ impl App {
                 ui.painter().rect_filled(r, CornerRadius::same(7), fill);
                 ui.painter().rect_stroke(r, CornerRadius::same(7), Stroke::new(if custom { 1.5 } else { 1.0 }, if custom { ACCENT } else if resp.hovered() { LEADER } else { EDGE }), StrokeKind::Inside);
                 ui.painter().galley(pos2(r.left() + 12.0, r.center().y - g.size().y / 2.0), g, TEXT2);
+                paint_combo(ui.painter(), pos2(r.right() - 10.0 - kw, r.center().y), &["⌘", "R"], KeyTone::Quiet);
                 if resp.on_hover_text("Record any shortcut").clicked() {
                     self.start_recording("toggle");
                 }
@@ -308,6 +319,8 @@ impl App {
             ui.add_space(10.0);
             ui.label(egui::RichText::new(note).font(font(12.5, Weight::Regular)).color(WARNING));
         }
+        ui.add_space(8.0);
+        self.conflict_bar(ui, "toggle");
     }
 
     fn ob_line(&mut self, ui: &mut Ui) {
@@ -403,10 +416,10 @@ impl App {
         ui.add_space(16.0);
         let ax = platform::accessibility_allowed();
         let mut open_ax = false;
-        srow(ui, "Accessibility", "Lets Wispbar move windows and paste for you", |ui| {
+        srow_icon_note(ui, RowIcon::Neutral("shield"), "Accessibility", "Unlocks Window Management and paste into the app in front", |ui| {
             if ax {
                 allowed(ui);
-            } else if primary_button(ui, "Allow", &[]).clicked() {
+            } else if primary_button(ui, "Allow", &[]).clicked() || crate::ui::kbnav::take(crate::ui::kbnav::Nav::Activate) {
                 open_ax = true;
             }
         });
@@ -415,15 +428,15 @@ impl App {
         }
         let folders = self.status.folders;
         let mut ask_folders = false;
-        srow(ui, "Files & Folders", "File Search reads Desktop, Documents, Downloads", |ui| {
+        srow_icon_note(ui, RowIcon::Module(Module::Files), "Files & Folders", "Unlocks File Search in Desktop, Documents and Downloads", |ui| {
             if folders == Some(true) {
                 allowed(ui);
             } else if folders == Some(false) {
                 // macOS asks only once; after a "Don't Allow" the switch lives in System Settings
-                if primary_button(ui, "Open Settings", &[]).clicked() {
+                if primary_button(ui, "Open Settings", &[]).clicked() || crate::ui::kbnav::take(crate::ui::kbnav::Nav::Activate) {
                     ask_folders = true;
                 }
-            } else if primary_button_enabled(ui, "Allow", &[], ax).clicked() {
+            } else if primary_button_enabled(ui, "Allow", &[], ax).clicked() || (ax && crate::ui::kbnav::take(crate::ui::kbnav::Nav::Activate)) {
                 ask_folders = true;
             }
         });
@@ -435,13 +448,13 @@ impl App {
             }
         }
         let mut login = self.status.login;
-        srow(ui, "Open at login", "Start Wispbar quietly when you log in", |ui| {
+        srow_icon_note(ui, RowIcon::Neutral("open"), "Open at login", "Start Wispbar quietly when you log in", |ui| {
             if toggle(ui, &mut login).changed() && platform::set_open_at_login(login).is_ok() {
                 self.status.login = login;
             }
         });
         let mut prefs = self.data.prefs.clone();
-        srow(ui, "Skip private clipboard items", "Copies that password managers mark as private are never kept", |ui| {
+        srow_icon_note(ui, RowIcon::Module(Module::Clipboard), "Skip private clipboard items", "Copies that password managers mark as private are never kept", |ui| {
             toggle(ui, &mut prefs.skip_private);
         });
         self.set_prefs(prefs);
@@ -488,8 +501,16 @@ impl App {
                 "⇧" => "shift",
                 other => other,
             };
-            big_key(p, Rect::from_min_size(pos2(x, r.top() + 120.0), vec2(widths[i], 80.0)), sym, word, i + 1 < keys.len());
+            big_key(p, Rect::from_min_size(pos2(x, r.top() + 120.0), vec2(widths[i], 80.0)), sym, word, held(ui, k));
             x += widths[i];
+        }
+        // say what's left to press while the modifiers are down
+        let down: Vec<&String> = keys.iter().filter(|k| held(ui, k)).collect();
+        if !down.is_empty() && down.len() < keys.len() {
+            let rest: Vec<String> = keys.iter().filter(|k| !held(ui, k)).map(|k| if k == "space" { "Space".to_string() } else { k.clone() }).collect();
+            let downs: String = down.iter().map(|k| k.as_str()).collect();
+            p.text(pos2(c, r.top() + 222.0), Align2::CENTER_CENTER, format!("{downs} is held — now press {}", rest.join(" ")), font(12.5, Weight::Regular), TEXT2);
+            ui.ctx().request_repaint();
         }
         // the receipt
         let rec = Rect::from_center_size(pos2(c, r.top() + 330.0), vec2(380.0, 190.0));
@@ -522,6 +543,18 @@ impl App {
     pub(crate) fn permissions_ok(&self) -> bool {
         platform::accessibility_allowed() && self.status.folders == Some(true)
     }
+}
+
+/// Whether a key of a shortcut ("⌘", "space", "K") is held down right now.
+fn held(ui: &Ui, k: &str) -> bool {
+    ui.input(|i| match k {
+        "⌘" => i.modifiers.mac_cmd || i.modifiers.command,
+        "⌥" => i.modifiers.alt,
+        "⌃" => i.modifiers.ctrl,
+        "⇧" => i.modifiers.shift,
+        "space" => i.key_down(egui::Key::Space),
+        other => egui::Key::from_name(other).is_some_and(|key| i.key_down(key)),
+    })
 }
 
 fn allowed(ui: &mut Ui) {

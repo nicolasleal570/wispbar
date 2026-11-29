@@ -464,20 +464,35 @@ fn recording(id: &str) -> App {
 }
 
 #[test]
-fn a_taken_shortcut_moves_to_the_new_command() {
+fn a_taken_shortcut_asks_before_moving() {
     let mut a = recording("cmd.emoji");
     press(&mut a, Key::V, Modifiers::ALT | CMD);
     assert!(a.recording.is_none());
+    assert!(a.conflict.is_some(), "asks Replace or Cancel");
+    assert_eq!(a.data.hotkeys.get("cmd.clipboard").map(String::as_str), Some("alt+cmd+v"), "nothing moves yet");
+    press(&mut a, Key::Enter, Modifiers::NONE);
+    assert!(a.conflict.is_none());
     assert_eq!(a.data.hotkeys.get("cmd.emoji").map(String::as_str), Some("alt+cmd+v"));
     assert!(!a.data.hotkeys.contains_key("cmd.clipboard"));
-    assert!(a.shortcut_note.as_deref().unwrap_or("").contains("moved here from Clipboard History"));
+}
+
+#[test]
+fn cancelling_a_conflict_changes_nothing() {
+    let mut a = recording("cmd.emoji");
+    press(&mut a, Key::V, Modifiers::ALT | CMD);
+    press(&mut a, Key::Escape, Modifiers::NONE);
+    assert!(a.conflict.is_none());
+    assert!(a.panel.is_some(), "esc answers the question, it doesn't close Settings");
+    assert_eq!(a.data.hotkeys.get("cmd.clipboard").map(String::as_str), Some("alt+cmd+v"));
+    assert_eq!(a.data.hotkeys.get("cmd.emoji").map(String::as_str), Some("ctrl+cmd+space"));
 }
 
 #[test]
 fn cmd_v_is_heard_even_as_a_paste_event() {
     let mut a = recording("cmd.notes");
     step(&mut a, vec![Event::Paste(String::new())], Modifiers::ALT | CMD);
-    assert_eq!(a.data.hotkeys.get("cmd.notes").map(String::as_str), Some("alt+cmd+v"));
+    // heard as ⌥⌘V, which Clipboard History already has
+    assert_eq!(a.conflict.as_ref().map(|c| c.1.as_str()), Some("alt+cmd+v"));
 }
 
 #[test]
@@ -602,4 +617,218 @@ fn closing_onboarding_marks_it_done() {
     a.finish_onboarding();
     assert!(a.data.onboarded);
     assert_eq!(a.panel, None);
+}
+
+// ---------- motion ----------
+
+#[test]
+fn toasts_fade_in_hold_and_fade_out() {
+    use crate::ui::motion::*;
+    assert_eq!(toast_alpha(0.0), 0.0);
+    assert!(toast_alpha(TOAST_IN / 2.0) > 0.3 && toast_alpha(TOAST_IN / 2.0) < 1.0);
+    assert_eq!(toast_alpha(1.0), 1.0);
+    assert!(toast_alpha(TOAST_LIFE - TOAST_OUT / 2.0) < 1.0);
+    assert_eq!(toast_alpha(TOAST_LIFE), 0.0);
+}
+
+#[test]
+fn reduced_motion_keeps_fades_but_nothing_moves() {
+    use crate::ui::motion::*;
+    set_reduced(true);
+    assert_eq!(travel(0.0, 14.0), 0.0);
+    set_reduced(false);
+    assert_eq!(travel(0.0, 14.0), 14.0);
+    assert_eq!(travel(1.0, 14.0), 0.0);
+}
+
+// ---------- VoiceOver ----------
+
+use eframe::egui::accesskit;
+
+/// One frame with the accessibility tree on; returns its nodes.
+fn tree(app: &mut App, events: Vec<Event>, modifiers: Modifiers) -> Vec<(accesskit::NodeId, accesskit::Node)> {
+    let ctx = app.ctx.clone();
+    ctx.enable_accesskit();
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(960.0, 640.0))),
+        modifiers,
+        events,
+        ..Default::default()
+    };
+    let out = ctx.run(input, |ctx| app.frame(ctx));
+    out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default()
+}
+
+fn find<'a>(nodes: &'a [(accesskit::NodeId, accesskit::Node)], id: accesskit::NodeId) -> Option<&'a accesskit::Node> {
+    nodes.iter().find(|(i, _)| *i == id).map(|(_, n)| n)
+}
+
+fn focused_row_label(nodes: &[(accesskit::NodeId, accesskit::Node)]) -> Option<String> {
+    let field = nodes.iter().find(|(_, n)| n.active_descendant().is_some())?;
+    find(nodes, field.1.active_descendant()?).and_then(|n| n.label().map(str::to_string))
+}
+
+#[test]
+fn rows_are_options_and_one_is_selected() {
+    let mut a = app();
+    let nodes = tree(&mut a, vec![], Modifiers::NONE);
+    let options: Vec<&accesskit::Node> = nodes.iter().map(|(_, n)| n).filter(|n| n.role() == accesskit::Role::ListBoxOption).collect();
+    assert!(options.len() >= 5, "every row is a list option");
+    assert!(options.iter().all(|n| n.label().is_some_and(|l| !l.is_empty())), "every row has a name");
+    assert_eq!(options.iter().filter(|n| n.is_selected() == Some(true)).count(), 1);
+}
+
+#[test]
+fn the_search_field_points_voiceover_at_the_selected_row() {
+    let mut a = app();
+    let nodes = tree(&mut a, vec![], Modifiers::NONE);
+    let field = nodes.iter().find(|(_, n)| n.label() == Some("Search apps, commands and files")).expect("named search field");
+    assert!(field.1.active_descendant().is_some());
+    let first = focused_row_label(&nodes).unwrap();
+    let ev = Event::Key { key: Key::J, physical_key: None, pressed: true, repeat: false, modifiers: CTRL };
+    tree(&mut a, vec![ev], CTRL);
+    let nodes = tree(&mut a, vec![], Modifiers::NONE);
+    let second = focused_row_label(&nodes).unwrap();
+    assert_ne!(first, second, "moving the selection moves what VoiceOver reads");
+}
+
+#[test]
+fn actions_read_with_their_shortcuts() {
+    let mut a = app();
+    a.go(View::Snippets);
+    step(&mut a, vec![], Modifiers::NONE);
+    press(&mut a, Key::K, CMD);
+    let nodes = tree(&mut a, vec![], Modifiers::NONE);
+    let labels: Vec<String> = nodes.iter().filter_map(|(_, n)| n.label().map(str::to_string)).collect();
+    assert!(labels.iter().any(|l| l == "Edit Snippet, Command E"), "{labels:?}");
+    assert!(nodes.iter().any(|(_, n)| n.label() == Some("Filter actions") && n.active_descendant().is_some()));
+}
+
+#[test]
+fn settings_controls_carry_their_row_names() {
+    let mut a = app();
+    a.enter_panel(Panel::Settings(0));
+    let nodes = tree(&mut a, vec![], Modifiers::NONE);
+    let named = |label: &str, role: accesskit::Role| nodes.iter().any(|(_, n)| n.label() == Some(label) && n.role() == role);
+    assert!(named("Open at login", accesskit::Role::Switch));
+    assert!(named("General", accesskit::Role::Tab));
+    let nodes = {
+        a.enter_panel(Panel::Settings(1));
+        tree(&mut a, vec![], Modifiers::NONE)
+    };
+    assert!(nodes.iter().any(|(_, n)| n.label() == Some("Clipboard History") && n.role() == accesskit::Role::Switch));
+    assert!(nodes.iter().any(|(_, n)| n.label().is_some_and(|l| l.starts_with("Clipboard History shortcut: Option Command V"))));
+}
+
+// ---------- keyboard in Settings and onboarding ----------
+
+fn down(a: &mut App, n: usize) {
+    for _ in 0..n {
+        press(a, Key::ArrowDown, Modifiers::NONE);
+    }
+}
+
+#[test]
+fn settings_rows_work_from_the_keyboard() {
+    let mut a = app();
+    a.enter_panel(Panel::Settings(0));
+    step(&mut a, vec![], Modifiers::NONE);
+    // rows: shortcut, Spotlight, Position, Open at login, Shortcut hints, Aliases, px, hours
+    down(&mut a, 5);
+    assert_eq!(a.kb_focus, Some(4));
+    press(&mut a, Key::Space, Modifiers::NONE);
+    assert!(!a.data.prefs.show_hints, "Space works the focused row's switch");
+    press(&mut a, Key::ArrowUp, Modifiers::NONE);
+    press(&mut a, Key::ArrowUp, Modifiers::NONE);
+    assert_eq!(a.kb_focus, Some(2));
+    press(&mut a, Key::ArrowLeft, Modifiers::NONE);
+    assert!(!a.data.prefs.upper_third, "← steps a segmented choice");
+    press(&mut a, Key::J, CTRL);
+    press(&mut a, Key::K, CTRL);
+    assert_eq!(a.kb_focus, Some(2), "⌃J and ⌃K move too");
+}
+
+#[test]
+fn module_rows_toggle_and_record_from_the_keyboard() {
+    let mut a = app();
+    a.enter_panel(Panel::Settings(1));
+    step(&mut a, vec![], Modifiers::NONE);
+    down(&mut a, 2);
+    press(&mut a, Key::Space, Modifiers::NONE);
+    assert!(a.data.disabled.contains(&"cmd.snippets".to_string()));
+    press(&mut a, Key::R, CMD);
+    assert_eq!(a.recording.as_deref(), Some("cmd.snippets"));
+}
+
+#[test]
+fn a_new_tab_starts_without_keyboard_focus() {
+    let mut a = app();
+    a.enter_panel(Panel::Settings(0));
+    step(&mut a, vec![], Modifiers::NONE);
+    down(&mut a, 3);
+    press(&mut a, Key::Num2, CMD);
+    assert_eq!(a.kb_focus, None);
+}
+
+// ---------- launcher details from the design review ----------
+
+#[test]
+fn footer_uses_short_action_names() {
+    assert_eq!(crate::screens::footer_label("Paste to Active App"), "Paste");
+    assert_eq!(crate::screens::footer_label("Open Command"), "Open");
+    assert_eq!(crate::screens::footer_label("Apply Layout"), "Apply");
+    assert_eq!(crate::screens::footer_label("Show in Finder"), "Show in Finder");
+}
+
+#[test]
+fn times_read_like_the_design() {
+    let now = store::now();
+    assert_eq!(relative_time(now - 30), "Just now");
+    assert_eq!(relative_time(now - 9 * 60), "9 min");
+    assert_eq!(relative_time(now - 3 * 3600), "3 h");
+}
+
+#[test]
+fn notes_preview_their_first_line() {
+    assert_eq!(note_preview("# Launch\n\n- [x] Keycaps\n- [ ] Settings"), "Keycaps");
+    assert_eq!(note_preview("Just a title"), "");
+}
+
+#[test]
+fn cmd_n_makes_a_new_one() {
+    let mut a = app();
+    a.go(View::Snippets);
+    step(&mut a, vec![], Modifiers::NONE);
+    press(&mut a, Key::N, CMD);
+    assert_eq!(a.view, View::CreateSnippet);
+    let mut a = app();
+    let notes = a.data.notes.len();
+    a.go(View::Notes);
+    step(&mut a, vec![], Modifiers::NONE);
+    press(&mut a, Key::N, CMD);
+    assert!(matches!(a.view, View::NoteEdit(_)));
+    assert_eq!(a.data.notes.len(), notes + 1);
+}
+
+#[test]
+fn option_digits_jump_between_emoji_categories() {
+    let mut a = app();
+    a.go(View::Emoji);
+    step(&mut a, vec![], Modifiers::NONE);
+    press(&mut a, Key::Num2, Modifiers::ALT);
+    let list = a.emoji_list(&a.ctx.clone());
+    assert!(a.sel > 0);
+    assert_ne!(list[a.sel].2, list[0].2, "landed on the second category");
+    assert_eq!(list[a.sel - 1].2, list[0].2, "at its first emoji");
+    assert!(a.query.is_empty(), "⌥2 types nothing into the line");
+}
+
+#[test]
+fn cmd_r_on_a_layout_records_its_shortcut() {
+    let mut a = app();
+    a.go(View::Windows);
+    step(&mut a, vec![], Modifiers::NONE);
+    press(&mut a, Key::R, CMD);
+    assert_eq!(a.panel, Some(Panel::Settings(4)));
+    assert!(a.recording.as_deref().is_some_and(|r| r.starts_with("window.")));
 }

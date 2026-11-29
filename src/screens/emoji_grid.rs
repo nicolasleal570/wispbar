@@ -34,6 +34,10 @@ impl App {
                         for (j, (e, _, _)) in row.iter().enumerate() {
                             let cell = Rect::from_min_size(pos2(rr.left() + 12.0 + j as f32 * cell_w, rr.top() + 1.0), vec2(cell_w, CELL_H)).shrink2(vec2(1.0, 0.0));
                             let resp = ui.interact(cell, ui.id().with(("emoji", i)), Sense::click());
+                            crate::ui::a11y::option(&resp, row[j].1, i == self.sel);
+                            if i == self.sel {
+                                self.a11y_active = Some(resp.id);
+                            }
                             let p = ui.painter();
                             if i == self.sel {
                                 p.rect_filled(cell, CornerRadius::same(ROW_RADIUS), SELECT);

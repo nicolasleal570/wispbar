@@ -305,12 +305,26 @@ pub fn paint_row_icon(p: &Painter, rect: Rect, icon: &RowIcon, destructive: bool
 
 /// One 40 pt row. `rect` spans the list width; the row draws itself 8 pt in from each side.
 pub fn paint_row(p: &Painter, rect: Rect, icon: &RowIcon, spec: &RowSpec, selected: bool, hovered: bool) {
-    let bg = rect.shrink2(vec2(ROW_INSET, 0.0));
     if selected {
-        p.rect_filled(bg, CornerRadius::same(ROW_RADIUS), SELECT);
+        paint_row_highlight(p, rect);
     } else if hovered {
-        p.rect_filled(bg, CornerRadius::same(ROW_RADIUS), mix(BG, SELECT, 0.5));
+        paint_row_hover(p, rect);
     }
+    paint_row_content(p, rect, icon, spec, selected);
+}
+
+/// The selected row's background, on its own so a list can slide it between rows.
+pub fn paint_row_highlight(p: &Painter, rect: Rect) {
+    p.rect_filled(rect.shrink2(vec2(ROW_INSET, 0.0)), CornerRadius::same(ROW_RADIUS), SELECT);
+}
+
+pub fn paint_row_hover(p: &Painter, rect: Rect) {
+    p.rect_filled(rect.shrink2(vec2(ROW_INSET, 0.0)), CornerRadius::same(ROW_RADIUS), mix(BG, SELECT, 0.5));
+}
+
+/// A row's icon, text and keys, without its background.
+pub fn paint_row_content(p: &Painter, rect: Rect, icon: &RowIcon, spec: &RowSpec, selected: bool) {
+    let bg = rect.shrink2(vec2(ROW_INSET, 0.0));
     let cy = bg.center().y;
     let icon_rect = Rect::from_center_size(pos2(bg.left() + 8.0 + ICON / 2.0, cy), vec2(ICON, ICON));
     paint_row_icon(p, icon_rect, icon, spec.destructive, selected);
@@ -464,9 +478,18 @@ pub enum FooterLeft<'a> {
 
 /// 40 pt footer: context or a confirmation on the left; "label keys" hints on the right.
 pub fn paint_footer(p: &Painter, rect: Rect, left: FooterLeft, hints: &[(&str, &[&str])]) {
+    paint_footer_faded(p, rect, left, hints, 1.0);
+}
+
+/// The footer with its left part (context, toast or error) at `left_alpha`, so a toast can fade.
+pub fn paint_footer_faded(p: &Painter, rect: Rect, left: FooterLeft, hints: &[(&str, &[&str])], left_alpha: f32) {
     p.rect_filled(rect, CornerRadius { nw: 0, ne: 0, sw: WIN_RADIUS, se: WIN_RADIUS }, SUNK);
     p.line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0, LINE));
     let cy = rect.center().y;
+    let full = p;
+    let mut faded = p.clone();
+    faded.multiply_opacity(left_alpha);
+    let p = &faded;
     match left {
         FooterLeft::Text(t) => {
             p.text(pos2(rect.left() + S4, cy), Align2::LEFT_CENTER, t, font(SIZE_FOOTER, Weight::Regular), TEXT3);
@@ -482,6 +505,7 @@ pub fn paint_footer(p: &Painter, rect: Rect, left: FooterLeft, hints: &[(&str, &
             p.text(pos2(rect.left() + S4 + 23.0, cy), Align2::LEFT_CENTER, t, font(SIZE_FOOTER, Weight::Regular), TEXT);
         }
     }
+    let p = full;
     let mut right = rect.right() - S3;
     for (i, (label, keys)) in hints.iter().enumerate().rev() {
         right -= combo_width(p, keys);
@@ -574,10 +598,11 @@ pub fn placeholder_editor(ui: &mut Ui, text: &mut String, rows: usize) -> Respon
 /// On/off switch, 32 × 18.
 pub fn toggle(ui: &mut Ui, on: &mut bool) -> Response {
     let (rect, mut resp) = ui.allocate_exact_size(vec2(32.0, 18.0), Sense::click());
-    if resp.clicked() {
+    if resp.clicked() || super::kbnav::take(super::kbnav::Nav::Activate) {
         *on = !*on;
         resp.mark_changed();
     }
+    super::a11y::switch(&resp, &super::a11y::label_or("Switch"), *on);
     let t = ui.ctx().animate_bool_with_time(resp.id, *on, 0.12);
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::same(9), mix(CONTROL_FILL, ACCENT, t));
@@ -593,6 +618,19 @@ pub fn segmented(ui: &mut Ui, options: &[&str], selected: &mut usize) -> Respons
     let widths: Vec<f32> = options.iter().map(|o| p.layout_no_wrap((*o).to_owned(), fnt.clone(), TEXT).size().x + 20.0).collect();
     let total = widths.iter().sum::<f32>() + 4.0;
     let (rect, mut resp) = ui.allocate_exact_size(vec2(total, 28.0), Sense::click());
+    // from the keyboard: ←→ step through the options, Space moves to the next one
+    use super::kbnav::{take, Nav};
+    let n = options.len().max(1);
+    if take(Nav::Next) && *selected + 1 < n {
+        *selected += 1;
+        resp.mark_changed();
+    } else if take(Nav::Prev) && *selected > 0 {
+        *selected -= 1;
+        resp.mark_changed();
+    } else if take(Nav::Activate) {
+        *selected = (*selected + 1) % n;
+        resp.mark_changed();
+    }
     p.rect_filled(rect, CornerRadius::same(8), SUNK);
     p.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, LINE), StrokeKind::Inside);
     let mut x = rect.left() + 2.0;
@@ -609,6 +647,7 @@ pub fn segmented(ui: &mut Ui, options: &[&str], selected: &mut usize) -> Respons
         p.text(seg.center(), Align2::CENTER_CENTER, *o, fnt.clone(), if on { TEXT } else { TEXT2 });
         x += w;
     }
+    super::a11y::choice(&resp, &super::a11y::label_or("Choice"), options.get(*selected).copied().unwrap_or(""));
     resp
 }
 
@@ -628,6 +667,7 @@ pub fn primary_button_enabled(ui: &mut Ui, label: &str, keys: &[&str], enabled: 
         let cy = rect.center().y;
         draw_left_center(&p, g, rect.left() + 14.0, cy, TEXT3);
         paint_combo(&p, pos2(rect.right() - 8.0 - combo_width(&p, keys), cy), keys, KeyTone::Quiet);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, false, label));
         return resp;
     }
     let g = p.layout_no_wrap(label.to_owned(), font(13.5, Weight::Semibold), ON_ACCENT);
@@ -639,6 +679,7 @@ pub fn primary_button_enabled(ui: &mut Ui, label: &str, keys: &[&str], enabled: 
     let cy = rect.center().y;
     draw_left_center(&p, g, rect.left() + 14.0, cy, ON_ACCENT);
     paint_combo(&p, pos2(rect.right() - 8.0 - combo_width(&p, keys), cy), keys, KeyTone::OnAccent);
+    super::a11y::button(&resp, label);
     resp
 }
 
@@ -656,5 +697,6 @@ pub fn ghost_button(ui: &mut Ui, label: &str, keys: &[&str]) -> Response {
     if !keys.is_empty() {
         paint_combo(&p, pos2(rect.left() + 10.0 + w + 8.0, cy), keys, KeyTone::Quiet);
     }
+    super::a11y::button(&resp, label);
     resp
 }

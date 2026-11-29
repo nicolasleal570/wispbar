@@ -2,9 +2,10 @@
 //! expanded in place under its row (Space) — this replaces the old 38% detail pane.
 
 use crate::ui::components::*;
+use crate::ui::motion;
 use crate::ui::theme::*;
 use crate::{clip_kind, human_size, relative_time, winmgmt, Act, App, ClipKind, Icon, Item, Section, View};
-use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, UiBuilder};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, Id, Rect, Sense, Stroke, StrokeKind, UiBuilder};
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
 
 const CALC_H: f32 = 84.0;
@@ -273,11 +274,17 @@ impl App {
             return;
         }
         let mut clicked: Option<(usize, bool)> = None;
+        // the highlight glides between rows when the selection moves, but snaps when the list itself changes
+        let list_key = format!("{:?}\u{0}{}", self.view, self.query);
+        let snap = std::mem::replace(&mut self.glide_key, list_key) != self.glide_key;
         ui.scope_builder(UiBuilder::new().max_rect(body), |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let w = ui.available_width();
                 ui.add_space(4.0);
+                let origin = ui.min_rect().top();
+                let highlight = ui.painter().add(egui::Shape::Noop);
+                let mut sel_rect: Option<Rect> = None;
                 let mut idx = 0;
                 for s in sections.iter().filter(|s| !s.items.is_empty()) {
                     if !s.title.is_empty() {
@@ -291,17 +298,30 @@ impl App {
                             let (l, rr) = it.accessory.split_once('|').unwrap_or(("", ""));
                             paint_ledger_line(ui.painter(), r.shrink2(vec2(S4, 6.0)), &it.title, &it.subtitle, l, rr);
                         } else {
+                            if is_sel {
+                                sel_rect = Some(r);
+                            } else if resp.hovered() {
+                                paint_row_hover(ui.painter(), r);
+                            }
                             let (icon, subtitle, alias, accessory, mono) = self.row_parts(it);
+                            // a command's own system-wide shortcut shows on its row
+                            let hk: Vec<String> = self.data.hotkeys.get(&it.id).map(|s| super::hotkeys::spec_keys(s)).unwrap_or_default();
+                            let hk_refs: Vec<&str> = hk.iter().map(String::as_str).collect();
                             let spec = RowSpec {
                                 title: &it.title,
                                 subtitle: &subtitle,
                                 alias: alias.as_deref(),
-                                hotkey: &[],
+                                hotkey: &hk_refs,
                                 accessory: &accessory,
                                 mono,
                                 destructive: false,
                             };
-                            paint_row(ui.painter(), r, &icon, &spec, is_sel, resp.hovered());
+                            paint_row_content(ui.painter(), r, &icon, &spec, is_sel);
+                        }
+                        let spoken = [it.title.as_str(), it.subtitle.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(", ");
+                        crate::ui::a11y::option(&resp, &spoken, is_sel);
+                        if is_sel {
+                            self.a11y_active = Some(resp.id);
                         }
                         if is_sel && self.sel_moved {
                             resp.scroll_to_me(None);
@@ -314,11 +334,23 @@ impl App {
                             if h > 0.0 {
                                 let (er, _) = ui.allocate_exact_size(vec2(w, h + 6.0), Sense::hover());
                                 let inner = Rect::from_min_max(pos2(er.left() + 46.0, er.top()), pos2(er.right() - ROW_INSET, er.bottom() - 6.0));
-                                self.paint_expansion_content(ui.painter(), inner, it);
+                                // the entry opens with a short fade and a 4 pt drop
+                                let t = motion::fade(ui.ctx(), Id::new("expansion"), true, motion::PANEL);
+                                let mut p = ui.painter().clone();
+                                p.multiply_opacity(t);
+                                self.paint_expansion_content(&p, inner.translate(vec2(0.0, -motion::travel(t, 4.0))), it);
                             }
                         }
                         idx += 1;
                     }
+                }
+                if let Some(r) = sel_rect {
+                    let ctx = ui.ctx().clone();
+                    let secs = if snap { 0.0001 } else { motion::GLIDE };
+                    let y = motion::glide(&ctx, Id::new("sel-glide-y"), r.top() - origin, secs);
+                    let h = motion::glide(&ctx, Id::new("sel-glide-h"), r.height(), secs);
+                    let at = Rect::from_min_size(pos2(r.left(), origin + y), vec2(r.width(), h));
+                    ui.painter().set(highlight, egui::Shape::rect_filled(at.shrink2(vec2(ROW_INSET, 0.0)), CornerRadius::same(ROW_RADIUS), SELECT));
                 }
                 ui.add_space(8.0);
             });
