@@ -255,32 +255,61 @@ impl App {
         }
     }
 
-    /// The practice line on step 2 reacts to the four moves.
+    /// The practice line on step 2 behaves like the real one, minus running anything.
     fn practice_keys(&mut self, ctx: &egui::Context) {
         let consume = |k: Key, m: Modifiers| ctx.input_mut(|i| i.consume_key(m, k));
-        if consume(Key::Tab, Modifiers::NONE) {
-            self.practice[1] = true;
-            self.practice[3] = false;
-            self.practice_text.clear();
+        let pr = &mut self.practice;
+        let rows = pr.rows().len();
+        if !pr.actions {
+            if crate::nav_down(ctx) {
+                if rows > 0 {
+                    pr.sel = (pr.sel + 1).min(rows - 1);
+                }
+                pr.done[1] = true;
+            }
+            if crate::nav_up(ctx) {
+                pr.sel = pr.sel.saturating_sub(1);
+                pr.done[1] = true;
+            }
+        } else {
+            // the action list moves too
+            let _ = crate::nav_down(ctx) || crate::nav_up(ctx);
         }
-        if consume(Key::K, Modifiers::COMMAND) {
-            self.practice[2] = true;
-            self.practice[3] = false;
+        if consume(Key::Tab, Modifiers::NONE) && pr.scope.is_none() && !pr.actions {
+            if let Some(r) = pr.rows().get(pr.sel.min(rows.saturating_sub(1))) {
+                pr.scope = Some(r.0);
+                pr.text.clear();
+                pr.sel = 0;
+                pr.done[2] = true;
+            }
+        }
+        if consume(Key::K, Modifiers::COMMAND) && rows > 0 {
+            pr.actions = !pr.actions;
+            pr.done[3] |= pr.actions;
         }
         if consume(Key::Escape, Modifiers::NONE) {
-            if self.practice[1] || self.practice[2] {
-                self.practice[3] = true;
+            if pr.actions {
+                pr.actions = false;
+                pr.done[4] = true;
+            } else if pr.scope.is_some() {
+                pr.scope = None;
+                pr.text.clear();
+                pr.sel = 0;
+                pr.done[4] = true;
+            } else {
+                pr.text.clear();
             }
-            self.practice_text.clear();
         }
-        if consume(Key::Backspace, Modifiers::NONE) {
-            self.practice_text.pop();
+        if !pr.actions && consume(Key::Backspace, Modifiers::NONE) {
+            pr.text.pop();
+            pr.sel = 0;
         }
         let typed: String = ctx.input(|i| i.events.iter().filter_map(|e| if let egui::Event::Text(t) = e { Some(t.clone()) } else { None }).collect());
-        if !typed.is_empty() {
-            self.practice_text.push_str(&typed);
-            self.practice_text = self.practice_text.chars().rev().take(24).collect::<Vec<_>>().into_iter().rev().collect();
-            self.practice[0] = true;
+        if !typed.is_empty() && !pr.actions {
+            pr.text.push_str(&typed);
+            pr.text = pr.text.chars().rev().take(24).collect::<Vec<_>>().into_iter().rev().collect();
+            pr.sel = 0;
+            pr.done[0] = true;
         }
     }
 }

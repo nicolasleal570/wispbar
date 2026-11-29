@@ -361,9 +361,8 @@ struct App {
     settings_filter: String,
     rem_buf: String,
     hours_buf: String,
-    /// Onboarding practice: type, scope, act, step back.
-    practice: [bool; 4],
-    practice_text: String,
+    /// The onboarding's practice line.
+    practice: screens::Practice,
     skip_private: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -426,8 +425,7 @@ impl App {
             settings_filter: String::new(),
             rem_buf: String::new(),
             hours_buf: String::new(),
-            practice: [false; 4],
-            practice_text: String::new(),
+            practice: screens::Practice::default(),
             skip_private,
         };
         app.apply_prefs();

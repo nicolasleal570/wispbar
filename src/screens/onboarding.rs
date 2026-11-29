@@ -48,7 +48,7 @@ impl App {
         let perms = [platform::accessibility_allowed(), self.status.folders == Some(true)].iter().filter(|x| **x).count();
         let lines = [
             ("Hotkey", toggle),
-            ("The line", format!("{} / 4 moves", self.practice.iter().filter(|x| **x).count())),
+            ("The line", format!("{} / 5 moves", self.practice.done.iter().filter(|x| **x).count())),
             ("Modules", format!("{enabled} of 7 on")),
             ("Permissions", format!("{perms} of 2")),
             ("Try it", if self.data.onboarded { "Done".into() } else { "—".into() }),
@@ -300,65 +300,83 @@ impl App {
     }
 
     fn ob_line(&mut self, ui: &mut Ui) {
-        Self::eyebrow(ui, 2, "The line", "Four moves cover everything", "Try each one here. Nothing runs for real, so you can't break anything.");
+        Self::eyebrow(ui, 2, "The line", "Five moves cover everything", "Try each one here. Nothing runs for real, so you can't break anything.");
         ui.add_space(26.0);
-        let moves: [(&[&str], &str, &str); 4] = [
+        let moves: [(&[&str], &str, &str); 5] = [
             (&["abc"], "Type", "Apps, files, commands and math."),
-            (&["⇥"], "Scope", "Jump into a module, like Clipboard."),
-            (&["⌘", "K"], "Act", "Every action for the selected item."),
-            (&["esc"], "Step back", "Leave a scope or close Wispbar."),
+            (&["⌃J", "⌃K"], "Move", "Down and up, like in Vim."),
+            (&["⇥"], "Scope", "Jump into the selected module."),
+            (&["⌘", "K"], "Act", "Every action for the selection."),
+            (&["esc"], "Step back", "Close actions or leave a scope."),
         ];
+        const STEP: f32 = 56.0;
         let w = ui.available_width();
         let list_w = w - 350.0;
-        let (area, _) = ui.allocate_exact_size(vec2(w, 4.0 * 58.0), Sense::hover());
+        let (area, _) = ui.allocate_exact_size(vec2(w, moves.len() as f32 * STEP), Sense::hover());
         let p = ui.painter().clone();
-        let next = self.practice.iter().position(|d| !d).unwrap_or(4);
+        let pr = &self.practice;
+        let next = pr.done.iter().position(|d| !d).unwrap_or(moves.len());
         for (i, (keys, title, sub)) in moves.iter().enumerate() {
-            let r = Rect::from_min_size(pos2(area.left(), area.top() + i as f32 * 58.0), vec2(list_w, 54.0));
-            let done = self.practice[i];
+            let r = Rect::from_min_size(pos2(area.left(), area.top() + i as f32 * STEP), vec2(list_w, STEP - 4.0));
+            let done = pr.done[i];
             let now = i == next;
             if now {
                 p.rect_filled(r, CornerRadius::same(9), SELECT);
             }
-            let c = pos2(r.left() + 21.0, r.top() + 20.0);
+            let c = pos2(r.left() + 21.0, r.top() + 19.0);
             if done {
                 paint_check(&p, c, 18.0);
             } else {
                 p.circle_stroke(c, 8.5, Stroke::new(1.5, if now { ACCENT } else { LEADER }));
             }
-            p.text(pos2(r.left() + 42.0, r.top() + 20.0), Align2::LEFT_CENTER, *title, font(13.5, Weight::Regular), if done || now { TEXT } else { TEXT2 });
-            p.text(pos2(r.left() + 42.0, r.top() + 38.0), Align2::LEFT_CENTER, *sub, font(12.0, Weight::Regular), TEXT3);
+            p.text(pos2(r.left() + 42.0, r.top() + 19.0), Align2::LEFT_CENTER, *title, font(13.5, Weight::Regular), if done || now { TEXT } else { TEXT2 });
+            p.text(pos2(r.left() + 42.0, r.top() + 36.0), Align2::LEFT_CENTER, *sub, font(12.0, Weight::Regular), TEXT3);
             let kw = combo_width(&p, keys);
-            paint_combo(&p, pos2(r.right() - 12.0 - kw, r.top() + 20.0), keys, if now { KeyTone::Accent } else { KeyTone::Quiet });
+            paint_combo(&p, pos2(r.right() - 12.0 - kw, r.top() + 19.0), keys, if now { KeyTone::Accent } else { KeyTone::Quiet });
         }
-        // the practice line
-        let demo = Rect::from_min_size(pos2(area.left() + list_w + 24.0, area.top()), vec2(326.0, 200.0));
+
+        // the practice line: a tiny launcher with three modules to move through
+        let demo = Rect::from_min_size(pos2(area.left() + list_w + 24.0, area.top()), vec2(326.0, moves.len() as f32 * STEP - 4.0));
         p.rect_filled(demo, CornerRadius::same(11), SUNK);
         p.rect_stroke(demo, CornerRadius::same(11), Stroke::new(1.0, LINE), StrokeKind::Inside);
         let head = Rect::from_min_size(demo.min, vec2(demo.width(), 46.0));
         p.line_segment([head.left_bottom(), head.right_bottom()], Stroke::new(1.0, LINE));
-        let scoped = self.practice[1] && !self.practice[3];
         let mut x = head.left() + 14.0;
-        if scoped {
-            x = paint_scope_token(&p, pos2(x, head.center().y), &Scope { module: Module::Clipboard, label: "Clipboard" }) + 8.0;
+        if let Some(m) = pr.scope {
+            let (module, label) = (PRACTICE_MODULES[m].1, PRACTICE_MODULES[m].2);
+            x = paint_scope_token(&p, pos2(x, head.center().y), &Scope { module, label }) + 8.0;
         }
-        let q = if self.practice_text.is_empty() && !scoped { "clip" } else { self.practice_text.as_str() };
-        let g = p.layout_no_wrap(q.to_owned(), font(15.0, Weight::Regular), TEXT);
-        let gw = g.size().x;
-        p.galley(pos2(x, head.center().y - g.size().y / 2.0), g, TEXT);
-        p.rect_filled(Rect::from_center_size(pos2(x + gw + 2.0, head.center().y), vec2(2.0, 17.0)), CornerRadius::same(1), ACCENT);
-        let row = Rect::from_min_size(pos2(demo.left(), head.bottom() + 8.0), vec2(demo.width(), 38.0));
-        if self.practice[2] && !self.practice[3] {
-            paint_section(&p, Rect::from_min_size(pos2(demo.left() - 4.0, head.bottom()), vec2(demo.width(), 26.0)), "Actions");
-            for (i, (g, t)) in [("clipboard", "Paste to Active App"), ("copy", "Copy to Clipboard")].iter().enumerate() {
-                let rr = Rect::from_min_size(pos2(demo.left(), head.bottom() + 28.0 + i as f32 * 38.0), vec2(demo.width(), 38.0));
+        if pr.text.is_empty() {
+            let ph = if pr.scope.is_some() { "Filter entries" } else { "Type to search" };
+            p.text(pos2(x + 4.0, head.center().y), Align2::LEFT_CENTER, ph, font(15.0, Weight::Regular), TEXT3);
+            p.rect_filled(Rect::from_center_size(pos2(x + 1.0, head.center().y), vec2(2.0, 17.0)), CornerRadius::same(1), ACCENT);
+        } else {
+            let g = p.layout_no_wrap(pr.text.clone(), font(15.0, Weight::Regular), TEXT);
+            let gw = g.size().x;
+            p.galley(pos2(x, head.center().y - g.size().y / 2.0), g, TEXT);
+            p.rect_filled(Rect::from_center_size(pos2(x + gw + 2.0, head.center().y), vec2(2.0, 17.0)), CornerRadius::same(1), ACCENT);
+        }
+        let rows = pr.rows();
+        let sel = pr.sel.min(rows.len().saturating_sub(1));
+        let mut y = head.bottom() + 6.0;
+        if pr.actions {
+            paint_section(&p, Rect::from_min_size(pos2(demo.left() - 4.0, y - 6.0), vec2(demo.width(), 26.0)), "Actions");
+            y += 22.0;
+            let module = pr.scope.unwrap_or_else(|| rows.get(sel).map(|r| r.0).unwrap_or(0));
+            for (i, (g, t)) in PRACTICE_ACTIONS[module].iter().enumerate() {
+                let rr = Rect::from_min_size(pos2(demo.left(), y + i as f32 * 38.0), vec2(demo.width(), 38.0));
                 paint_row(&p, rr, &RowIcon::Bare(g), &RowSpec { title: t, ..Default::default() }, i == 0, false);
             }
+        } else if rows.is_empty() {
+            p.text(pos2(demo.center().x, y + 40.0), Align2::CENTER_CENTER, "No match — esc clears", font(12.5, Weight::Regular), TEXT3);
         } else {
-            let (icon, title) = if scoped { (RowIcon::Neutral("text"), "git rebase -i origin/main") } else { (RowIcon::Module(Module::Clipboard), "Clipboard History") };
-            paint_row(&p, row, &icon, &RowSpec { title, mono: scoped, ..Default::default() }, true, false);
+            for (i, (_, icon, title)) in rows.iter().enumerate() {
+                let rr = Rect::from_min_size(pos2(demo.left(), y + i as f32 * 38.0), vec2(demo.width(), 38.0));
+                let spec = RowSpec { title, mono: pr.scope == Some(0), ..Default::default() };
+                paint_row(&p, rr, icon, &spec, i == sel, false);
+            }
         }
-        p.text(pos2(demo.left() + 14.0, demo.bottom() - 16.0), Align2::LEFT_CENTER, "Practice — nothing here runs", font(11.5, Weight::Regular), TEXT3);
+        p.text(pos2(demo.left() + 14.0, demo.bottom() - 16.0), Align2::LEFT_CENTER, "↑ ↓ and ⌃N ⌃P move too · nothing here runs", font(11.5, Weight::Regular), TEXT3);
     }
 
     fn ob_permissions(&mut self, ui: &mut Ui) {
@@ -471,4 +489,61 @@ fn allowed(ui: &mut Ui) {
     let p = ui.painter();
     paint_check(p, pos2(r.left() + 9.0, r.center().y), 18.0);
     p.text(pos2(r.left() + 24.0, r.center().y), Align2::LEFT_CENTER, "Allowed", font(13.0, Weight::Regular), ACCENT);
+}
+
+/// The modules in the practice line: (id, module, label).
+const PRACTICE_MODULES: [(&str, Module, &str); 3] = [("clipboard", Module::Clipboard, "Clipboard"), ("notes", Module::Notes, "Notes"), ("windows", Module::Windows, "Windows")];
+
+/// What ⌘K shows for each practice module.
+const PRACTICE_ACTIONS: [[(&str, &str); 2]; 3] = [
+    [("clipboard", "Paste to Active App"), ("copy", "Copy to Clipboard")],
+    [("open", "Open Note"), ("copy", "Copy as Markdown")],
+    [("windows", "Run Layout"), ("keyboard", "Set Shortcut")],
+];
+
+/// Entries inside each practice module once scoped.
+const PRACTICE_ENTRIES: [[&str; 3]; 3] = [
+    ["git rebase -i origin/main", "https://linear.app/wispbar", "brew upgrade --cask"],
+    ["Release checklist", "Ideas for the menu bar", "Standup notes"],
+    ["Left Half", "Right Half", "Almost Maximize"],
+];
+
+/// The onboarding's pretend launcher. `done` follows the five moves: type, move, scope, act, step back.
+#[derive(Default)]
+pub struct Practice {
+    pub done: [bool; 5],
+    pub text: String,
+    pub sel: usize,
+    pub scope: Option<usize>,
+    pub actions: bool,
+}
+
+impl Practice {
+    /// The rows under the line right now: (module index, icon, title), filtered by what was typed.
+    pub fn rows(&self) -> Vec<(usize, RowIcon, String)> {
+        let q = self.text.to_lowercase();
+        let all: Vec<(usize, RowIcon, String)> = match self.scope {
+            None => PRACTICE_MODULES
+                .iter()
+                .enumerate()
+                .map(|(i, (_, m, label))| {
+                    let title = match i {
+                        0 => "Clipboard History".to_string(),
+                        1 => "Search Notes".to_string(),
+                        _ => format!("{label} Layouts"),
+                    };
+                    (i, RowIcon::Module(*m), title)
+                })
+                .collect(),
+            Some(m) => {
+                let icon = match m {
+                    0 => "text",
+                    1 => "notes",
+                    _ => "windows",
+                };
+                PRACTICE_ENTRIES[m].iter().map(|t| (m, RowIcon::Neutral(icon), t.to_string())).collect()
+            }
+        };
+        all.into_iter().filter(|r| q.is_empty() || r.2.to_lowercase().contains(&q)).collect()
+    }
 }
