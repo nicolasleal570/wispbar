@@ -82,7 +82,7 @@ impl App {
     /// Recording a shortcut: no other shortcut may fire meanwhile.
     pub(crate) fn start_recording(&mut self, id: &str) {
         if let Some(h) = &self.hotkeys {
-            h.apply(&[]);
+            h.suspend();
         }
         self.recording = Some(id.to_string());
         self.shortcut_note = None;
@@ -98,9 +98,23 @@ impl App {
         let Some(id) = self.recording.clone() else { return };
         let presses: Vec<(Key, Modifiers)> = ctx.input_mut(|i| {
             let mut out = vec![];
+            let held = i.modifiers;
             i.events.retain(|e| match e {
                 egui::Event::Key { key, pressed: true, modifiers, .. } => {
                     out.push((*key, *modifiers));
+                    false
+                }
+                // egui turns ⌘C / ⌘X / ⌘V (with any extra modifiers) into clipboard events
+                egui::Event::Copy => {
+                    out.push((Key::C, held));
+                    false
+                }
+                egui::Event::Cut => {
+                    out.push((Key::X, held));
+                    false
+                }
+                egui::Event::Paste(_) => {
+                    out.push((Key::V, held));
                     false
                 }
                 egui::Event::Text(_) => false,
@@ -124,7 +138,9 @@ impl App {
                 return;
             }
             let Some(spec) = spec_from_press(key, mods) else {
-                self.shortcut_note = Some("Use ⌃, ⌥ or ⌘ with a key.".into());
+                if !matches!(key, Key::Enter | Key::Tab) || mods.any() {
+                    self.shortcut_note = Some("Hold ⌘, ⌥ or ⌃ while you press the key, so typing never triggers it.".into());
+                }
                 continue;
             };
             let taken: Vec<String> = self.data.hotkeys.iter().filter(|(k, v)| **v == spec && **k != id).map(|(k, _)| k.clone()).collect();

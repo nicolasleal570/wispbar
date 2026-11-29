@@ -82,6 +82,15 @@ impl Hotkeys {
 
     /// Replaces every registered shortcut with `bindings` (shortcut such as "alt+cmd+v", action).
     /// Returns one line for the terminal and the shortcuts that could not be registered.
+    /// Lets every key through to the window while a new shortcut is being recorded
+    /// (no ⌥Space fallback either, or that combination could never be recorded).
+    pub fn suspend(&self) {
+        let mut reg = self.registered.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = self.manager.unregister_all(&reg);
+        reg.clear();
+        self.actions.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
     pub fn apply(&self, bindings: &[(String, HotkeyAction)]) -> (String, Vec<String>) {
         let mut reg = self.registered.lock().unwrap_or_else(|e| e.into_inner());
         let _ = self.manager.unregister_all(&reg);

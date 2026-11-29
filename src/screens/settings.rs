@@ -74,12 +74,36 @@ impl App {
     pub(crate) fn hotkey_cell(&mut self, ui: &mut Ui, id: &str) {
         let p = ui.painter().clone();
         if self.recording.as_deref() == Some(id) {
-            let text = "Press the keys · ⌫ clears · esc cancels";
+            // the modifiers being held show up live, so it's clear the keys are being heard
+            let m = ui.input(|i| i.modifiers);
+            let mut held: Vec<&str> = vec![];
+            if m.ctrl {
+                held.push("⌃");
+            }
+            if m.alt {
+                held.push("⌥");
+            }
+            if m.shift {
+                held.push("⇧");
+            }
+            if m.mac_cmd || m.command {
+                held.push("⌘");
+            }
+            let text = if held.is_empty() {
+                if id == "toggle" { "Hold ⌘ ⌥ or ⌃, then a key · esc cancels" } else { "Hold ⌘ ⌥ or ⌃, then a key · ⌫ clears · esc cancels" }
+            } else {
+                "+ a key"
+            };
             let g = p.layout_no_wrap(text.to_owned(), font(12.0, Weight::Regular), ACCENT);
-            let (r, _) = ui.allocate_exact_size(vec2(g.size().x + 20.0, 26.0), Sense::hover());
+            let kw = if held.is_empty() { 0.0 } else { combo_width(&p, &held) + 8.0 };
+            let (r, _) = ui.allocate_exact_size(vec2(kw + g.size().x + 20.0, 30.0), Sense::hover());
             p.rect_filled(r, CornerRadius::same(7), ACCENT_FAINT);
             p.rect_stroke(r, CornerRadius::same(7), Stroke::new(1.5, ACCENT), StrokeKind::Inside);
-            p.galley(pos2(r.left() + 10.0, r.center().y - g.size().y / 2.0), g, ACCENT);
+            if !held.is_empty() {
+                paint_combo(&p, pos2(r.left() + 10.0, r.center().y), &held, KeyTone::Accent);
+            }
+            p.galley(pos2(r.left() + 10.0 + kw, r.center().y - g.size().y / 2.0), g, ACCENT);
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
             return;
         }
         let resp = match self.data.hotkeys.get(id).cloned() {

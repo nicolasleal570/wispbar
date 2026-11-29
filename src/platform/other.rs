@@ -12,6 +12,7 @@ impl Hotkeys {
     pub fn start(_ctx: egui::Context, _tx: Sender<Signal>) -> Option<Hotkeys> {
         None
     }
+    pub fn suspend(&self) {}
     pub fn apply(&self, _bindings: &[(String, HotkeyAction)]) -> (String, Vec<String>) {
         (String::new(), vec![])
     }

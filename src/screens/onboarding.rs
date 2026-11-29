@@ -159,6 +159,9 @@ impl App {
         if finish {
             self.finish_onboarding();
         } else if let Some(s) = go {
+            if self.recording.take().is_some() {
+                self.apply_hotkeys();
+            }
             self.panel = Some(Panel::Onboarding(s));
         }
     }
@@ -236,18 +239,22 @@ impl App {
         }
         ui.add_space(22.0);
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Or use").font(font(12.5, Weight::Regular)).color(TEXT3));
-            ui.add_space(8.0);
+            let (lr, _) = ui.allocate_exact_size(vec2(44.0, 30.0), Sense::hover());
+            ui.painter().text(pos2(lr.left(), lr.center().y), Align2::LEFT_CENTER, "Or use", font(12.5, Weight::Regular), TEXT3);
+            ui.add_space(4.0);
             for choice in ["cmd+space", "alt+space", "ctrl+space"] {
                 let keys = spec_keys(choice);
                 let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
                 let w = combo_width(ui.painter(), &refs) + 20.0;
                 let (r, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
                 let on = spec == choice;
-                ui.painter().rect_stroke(r, CornerRadius::same(7), Stroke::new(if on { 1.5 } else { 1.0 }, if on { ACCENT } else { EDGE }), StrokeKind::Inside);
-                if resp.hovered() {
-                    ui.painter().rect_filled(r, CornerRadius::same(7), RAISED);
-                }
+                let fill = match (on, resp.hovered()) {
+                    (true, _) => ACCENT_FAINT,
+                    (false, true) => RAISED,
+                    _ => egui::Color32::TRANSPARENT,
+                };
+                ui.painter().rect_filled(r, CornerRadius::same(7), fill);
+                ui.painter().rect_stroke(r, CornerRadius::same(7), Stroke::new(if on { 1.5 } else { 1.0 }, if on { ACCENT } else if resp.hovered() { LEADER } else { EDGE }), StrokeKind::Inside);
                 paint_combo(ui.painter(), pos2(r.left() + 10.0, r.center().y), &refs, KeyTone::Quiet);
                 if resp.clicked() {
                     self.data.hotkeys.insert("toggle".into(), choice.into());
@@ -259,19 +266,26 @@ impl App {
             if self.recording.as_deref() == Some("toggle") {
                 self.hotkey_cell(ui, "toggle");
             } else {
-                let g = ui.painter().layout_no_wrap("Other…".to_owned(), font(12.5, Weight::Regular), TEXT2);
+                let custom = !spec.is_empty() && !["cmd+space", "alt+space", "ctrl+space"].contains(&spec.as_str());
+                let g = ui.painter().layout_no_wrap(if custom { "Change…" } else { "Other…" }.to_owned(), font(12.5, Weight::Regular), TEXT2);
                 let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 24.0, 30.0), Sense::click());
-                let custom = !["cmd+space", "alt+space", "ctrl+space"].contains(&spec.as_str());
-                if resp.hovered() {
-                    ui.painter().rect_filled(r, CornerRadius::same(7), RAISED);
-                }
-                ui.painter().rect_stroke(r, CornerRadius::same(7), Stroke::new(if custom { 1.5 } else { 1.0 }, if custom { ACCENT } else { EDGE }), StrokeKind::Inside);
+                let fill = match (custom, resp.hovered()) {
+                    (true, _) => ACCENT_FAINT,
+                    (false, true) => RAISED,
+                    _ => egui::Color32::TRANSPARENT,
+                };
+                ui.painter().rect_filled(r, CornerRadius::same(7), fill);
+                ui.painter().rect_stroke(r, CornerRadius::same(7), Stroke::new(if custom { 1.5 } else { 1.0 }, if custom { ACCENT } else if resp.hovered() { LEADER } else { EDGE }), StrokeKind::Inside);
                 ui.painter().galley(pos2(r.left() + 12.0, r.center().y - g.size().y / 2.0), g, TEXT2);
                 if resp.on_hover_text("Record any shortcut").clicked() {
                     self.start_recording("toggle");
                 }
             }
         });
+        if let Some(note) = &self.shortcut_note {
+            ui.add_space(10.0);
+            ui.label(egui::RichText::new(note).font(font(12.5, Weight::Regular)).color(WARNING));
+        }
     }
 
     fn ob_line(&mut self, ui: &mut Ui) {
