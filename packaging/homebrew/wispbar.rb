@@ -17,14 +17,13 @@ cask "wispbar" do
   app "Wispbar.app"
 
   # Releases are signed with Wispbar's own certificate, not yet with an Apple Developer ID, so
-  # Gatekeeper would refuse to open them. The first step removes the download quarantine from the
-  # app just installed (drop it once releases are notarized); the second opens Wispbar, so setup
-  # starts right after brew install.
+  # Gatekeeper would refuse to open them. This removes the download quarantine from the app just
+  # installed; drop it once releases are notarized. (Install steps run sandboxed, so they can't
+  # open the app: `open` fails there and Homebrew rolls the install back.)
   postflight_steps do
     run "/usr/bin/xattr",
         args:           ["-dr", "com.apple.quarantine", "{{appdir}}/Wispbar.app"],
         writable_paths: ["{{appdir}}/Wispbar.app"]
-    run "/usr/bin/open", args: ["{{appdir}}/Wispbar.app"]
   end
 
   uninstall launchctl: "app.wispbar.launcher",
@@ -34,6 +33,9 @@ cask "wispbar" do
   zap trash: "~/Library/Application Support/Wispbar"
 
   caveats <<~TEXT
+    Open Wispbar once to set it up:
+      open -a Wispbar
+
     Wispbar opens with ⌘Space. If Spotlight still answers it, turn Spotlight's shortcut off in
     System Settings › Keyboard › Keyboard Shortcuts › Spotlight; Wispbar's setup walks you through it.
   TEXT
