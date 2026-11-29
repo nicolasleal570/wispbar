@@ -92,6 +92,16 @@ fn main() -> eframe::Result<()> {
     )
 }
 
+/// ↓, or the Vim (⌃J) and Emacs (⌃N) equivalents.
+fn nav_down(ctx: &egui::Context) -> bool {
+    ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown) || i.consume_key(Modifiers::CTRL, Key::J) || i.consume_key(Modifiers::CTRL, Key::N))
+}
+
+/// ↑, or ⌃K / ⌃P.
+fn nav_up(ctx: &egui::Context) -> bool {
+    ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp) || i.consume_key(Modifiers::CTRL, Key::K) || i.consume_key(Modifiers::CTRL, Key::P))
+}
+
 // ---------- model ----------
 
 #[derive(Clone, PartialEq, Debug)]
@@ -1444,9 +1454,9 @@ impl App {
                 self.actions_open = false;
                 self.action_query.clear();
                 self.focus_search = true;
-            } else if consume(Key::ArrowDown, Modifiers::NONE) {
+            } else if nav_down(ctx) {
                 self.action_sel = (self.action_sel + 1).min(acts.len().saturating_sub(1));
-            } else if consume(Key::ArrowUp, Modifiers::NONE) {
+            } else if nav_up(ctx) {
                 self.action_sel = self.action_sel.saturating_sub(1);
             } else if consume(Key::Enter, Modifiers::NONE) {
                 if let Some(a) = acts.get(self.action_sel) {
@@ -1484,17 +1494,17 @@ impl App {
         }
         let cols = if self.view == View::Emoji { screens::EMOJI_COLS } else { 1 };
         let old = self.sel;
-        if consume(Key::ArrowDown, Modifiers::NONE) && count > 0 {
+        if nav_down(ctx) && count > 0 {
             self.sel = (self.sel + cols).min(count - 1);
         }
-        if consume(Key::ArrowUp, Modifiers::NONE) {
+        if nav_up(ctx) {
             self.sel = self.sel.saturating_sub(cols);
         }
         if cols > 1 {
-            if consume(Key::ArrowRight, Modifiers::NONE) && count > 0 {
+            if (consume(Key::ArrowRight, Modifiers::NONE) || consume(Key::L, Modifiers::CTRL)) && count > 0 {
                 self.sel = (self.sel + 1).min(count - 1);
             }
-            if consume(Key::ArrowLeft, Modifiers::NONE) {
+            if consume(Key::ArrowLeft, Modifiers::NONE) || consume(Key::H, Modifiers::CTRL) {
                 self.sel = self.sel.saturating_sub(1);
             }
         }
