@@ -571,7 +571,6 @@ pub fn segmented(ui: &mut Ui, options: &[&str], selected: &mut usize) -> Respons
         let on = i == *selected;
         if on {
             p.rect_filled(seg, CornerRadius::same(6), CONTROL_FILL);
-            p.line_segment([pos2(seg.left() + 3.0, seg.top() + 0.5), pos2(seg.right() - 3.0, seg.top() + 0.5)], Stroke::new(1.0, Color32::from_white_alpha(18)));
         }
         p.text(seg.center(), Align2::CENTER_CENTER, *o, fnt.clone(), if on { TEXT } else { TEXT2 });
         x += w;
