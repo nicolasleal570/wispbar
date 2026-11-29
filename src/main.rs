@@ -1386,6 +1386,12 @@ impl App {
         if self.shot.is_none() {
             if !self.configured {
                 self.configured = platform::configure_window();
+                // configuring floats the window; on first launch onboarding is already open by then
+                // and must stay a normal window, or System Settings opens behind it
+                if self.configured && self.panel.is_some() {
+                    platform::set_floating(false);
+                    platform::set_panel_chrome(true);
+                }
             }
             if ctx.input(|i| i.viewport().close_requested()) && self.panel.is_none() {
                 self.quitting = true;
