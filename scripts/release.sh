@@ -28,6 +28,7 @@ gh auth status >/dev/null 2>&1 || die "log in first: gh auth login"
 
 [[ -f "$ZIP" ]] || scripts/bundle.sh
 SHA=$(cat "$ZIP.sha256")
+[[ -f "$ZIP.sig" ]] || die "$ZIP has no update signature — rebuild with scripts/bundle.sh"
 
 say "Wispbar $VERSION → $REPO ($TAG)"
 echo "  zip:    $ZIP"
@@ -38,7 +39,7 @@ if ! git rev-parse "$TAG" >/dev/null 2>&1; then
   git tag -a "$TAG" -m "Wispbar $VERSION"
 fi
 git push origin "$TAG"
-gh release create "$TAG" "$ZIP" --repo "$REPO" --title "Wispbar $VERSION" --generate-notes
+gh release create "$TAG" "$ZIP" "$ZIP.sig" --repo "$REPO" --title "Wispbar $VERSION" --generate-notes
 
 say "Updating the cask in $TAP_DIR"
 mkdir -p "$TAP_DIR/Casks"

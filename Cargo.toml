@@ -16,6 +16,11 @@ allsorts = "0.17"
 ab_glyph = "0.2"
 image = { version = "0.25", default-features = false, features = ["png"] }
 resvg = "0.50.0"
+# updates: the release feed over HTTPS, and the Ed25519 signature on each download
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+base64 = "0.22"
+rand = "0.8"
 
 [dev-dependencies]
 # tests check that recorded shortcuts parse on every platform

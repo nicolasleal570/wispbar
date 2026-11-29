@@ -9,6 +9,7 @@ mod system;
 #[cfg(test)]
 mod tests;
 mod ui;
+mod updater;
 mod winmgmt;
 
 use eframe::egui::{self, Color32, Event, FontId, Key, Modifiers};
@@ -24,6 +25,17 @@ use ui::theme::{self, *};
 
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    // release tooling, used by scripts/make-update-key.sh and scripts/bundle.sh
+    for (flag, f) in [("--update-keygen", updater::cli_keygen as fn(&str) -> Result<(), String>), ("--update-sign", updater::cli_sign)] {
+        if let Some(i) = args.iter().position(|a| a == flag) {
+            let arg = args.get(i + 1).map(String::as_str).unwrap_or("");
+            if let Err(e) = f(arg) {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+            std::process::exit(0);
+        }
+    }
     if args.iter().any(|a| a == "--gallery") {
         return ui::gallery::run();
     }
@@ -186,6 +198,8 @@ enum Act {
     Suggest(String),
     /// Opens the Settings window.
     Settings,
+    /// Installs the new version found by the update check.
+    Update,
 }
 
 /// The launcher window can turn into one of these normal, titled windows.
@@ -309,6 +323,11 @@ fn match_tier(title: &str, extra: &str, q: &str) -> Option<u8> {
 
 enum Msg {
     Toast(String, bool),
+    /// An update check finished: the newer release, none, or why it couldn't tell.
+    Checked(Result<Option<updater::Release>, String>, bool),
+    /// Installing failed; on success the app quits instead.
+    InstallFailed(String),
+    Installed,
 }
 
 struct Form {
@@ -402,6 +421,9 @@ struct App {
     kb_rows: usize,
     /// A recorded shortcut another command already uses: (command, shortcut, the other command), waiting for Replace or Cancel.
     conflict: Option<(String, String, String)>,
+    /// Where the update check stands, and when it last ran.
+    update: updater::UpdateState,
+    update_checked: Option<Instant>,
 }
 
 /// What `App::build` needs from the outside world; tests pass empty ones.
@@ -440,6 +462,10 @@ impl App {
             clipboard: arboard::Clipboard::new().ok(),
             skip_private,
         });
+        // screenshots can show a waiting update
+        if let (Some(_), Ok(v)) = (&app.shot, std::env::var("WISPBAR_SHOT_UPDATE")) {
+            app.update = updater::UpdateState::Available(updater::Release { version: v, notes: String::new(), zip_url: String::new(), sig_url: String::new() });
+        }
         if !app.data.onboarded && app.shot.is_none() {
             app.pending_panel = Some(Panel::Onboarding(0));
         }
@@ -510,6 +536,8 @@ impl App {
             kb_moved: false,
             kb_rows: 0,
             conflict: None,
+            update: updater::UpdateState::Idle,
+            update_checked: None,
         };
         app.apply_prefs();
         app.apply_hotkeys();
@@ -775,6 +803,7 @@ impl App {
 
     fn all_root_items(&self) -> Vec<Item> {
         let mut items = self.commands();
+        items.extend(self.update_item());
         for (i, c) in self.win_cmds.iter().enumerate() {
             items.push(win_item(i, c));
         }
@@ -801,6 +830,9 @@ impl App {
                 all.iter().filter_map(|it| { let s = self.data.score(&it.id); (s > 0.0).then(|| (s, it.clone())) }).collect();
             visited.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
             let mut out = vec![];
+            if let Some(it) = self.update_item() {
+                out.push(Section { title: "Wispbar".into(), items: vec![it] });
+            }
             if !visited.is_empty() {
                 out.push(Section { title: "Suggestions".into(), items: visited.into_iter().take(5).map(|x| x.1).collect() });
             }
@@ -924,7 +956,7 @@ impl App {
         let act = item.act.clone();
         // actions that finish the job hand the keyboard back to the app behind
         let terminal = match (&act, how) {
-            (Act::Go(_) | Act::CreateNote | Act::Suggest(_) | Act::Settings, _) => false,
+            (Act::Go(_) | Act::CreateNote | Act::Suggest(_) | Act::Settings | Act::Update, _) => false,
             (_, ActionId::Delete | ActionId::ClearAll | ActionId::Edit | ActionId::Record) => false,
             (Act::Note(_), ActionId::Primary) => false,
             _ => true,
@@ -955,6 +987,7 @@ impl App {
             }
             (Act::Calc(v), _) => self.copy_and_close(&v, "answer"),
             (Act::Settings, _) => self.enter_panel(Panel::Settings(0)),
+            (Act::Update, _) => self.install_update(),
             (Act::Suggest(s), _) => {
                 self.query = s;
                 self.sel = 0;
@@ -1108,6 +1141,7 @@ impl App {
             Act::Calc(_) => vec![("Copy Answer", "↵", Primary)],
             Act::Suggest(_) => vec![("Use Suggestion", "↵", Primary)],
             Act::Settings => vec![("Open Settings", "↵", Primary)],
+            Act::Update => vec![("Install and Relaunch", "↵", Primary)],
             Act::Quicklink(..) => vec![("Open Quicklink", "↵", Primary), ("Copy Link", "⌘↵", Secondary), ("Edit Quicklink", "⌘E", Edit), ("Delete Quicklink", "⌃X", Delete)],
             Act::Clip(_) if !self.data.prefs.paste_on_return => vec![
                 ("Copy to Clipboard", "↵", Primary),
@@ -1357,6 +1391,8 @@ impl App {
         }
         if self.shot.is_some() {
             self.screenshot_step(ctx);
+        } else if self.persist {
+            self.maybe_check_updates();
         }
 
         let mut sections = self.sections();
@@ -1418,13 +1454,28 @@ impl App {
                 }
             }
         }
-        while let Ok(Msg::Toast(m, ok)) = self.rx.try_recv() {
-            // an error from a background job (window move, paste) brings the launcher back to say so
-            if !ok && self.can_hide() && !platform::is_active() {
-                platform::show();
-                self.hidden_at = None;
+        while let Ok(msg) = self.rx.try_recv() {
+            match msg {
+                Msg::Toast(m, ok) => {
+                    // an error from a background job (window move, paste) brings the launcher back to say so
+                    if !ok && self.can_hide() && !platform::is_active() {
+                        platform::show();
+                        self.hidden_at = None;
+                    }
+                    self.toast(m, ok);
+                }
+                Msg::Checked(result, asked) => self.checked(result, asked),
+                Msg::InstallFailed(e) => {
+                    self.update = updater::UpdateState::Failed(e.clone());
+                    self.toast(format!("Update failed. {e}"), false);
+                }
+                Msg::Installed => {
+                    // the new version opens once this process is gone
+                    self.quitting = true;
+                    self.save();
+                    self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
             }
-            self.toast(m, ok);
         }
         while let Ok(sig) = self.signals.try_recv() {
             match sig {
@@ -1845,5 +1896,86 @@ fn human_size(b: u64) -> String {
         format!("{b} bytes")
     } else {
         format!("{v:.1} {}", units[i])
+    }
+}
+
+// ---------- updates ----------
+impl App {
+    /// The "Update Wispbar" row, while a newer version is waiting.
+    fn update_item(&self) -> Option<Item> {
+        let updater::UpdateState::Available(r) = &self.update else { return None };
+        Some(Item {
+            id: "cmd.update".into(),
+            title: format!("Update Wispbar to {}", r.version),
+            subtitle: format!("You have {}", updater::CURRENT),
+            accessory: String::new(),
+            icon: Icon::Row(RowIcon::Neutral("download")),
+            act: Act::Update,
+        })
+    }
+
+    /// Checks shortly after launch, then every few hours, while the pref is on.
+    fn maybe_check_updates(&mut self) {
+        if !self.data.prefs.check_updates || matches!(self.update, updater::UpdateState::Checking | updater::UpdateState::Installing(_)) {
+            return;
+        }
+        let due = match self.update_checked {
+            None => true,
+            Some(t) => t.elapsed() >= updater::CHECK_EVERY,
+        };
+        if due {
+            self.check_updates(false);
+        }
+        self.ctx.request_repaint_after(Duration::from_secs(600));
+    }
+
+    /// `asked`: from Check Now, so "up to date" and errors are said out loud.
+    fn check_updates(&mut self, asked: bool) {
+        self.update_checked = Some(Instant::now());
+        self.update = updater::UpdateState::Checking;
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::Checked(updater::check(), asked));
+            ctx.request_repaint();
+        });
+    }
+
+    fn checked(&mut self, result: Result<Option<updater::Release>, String>, asked: bool) {
+        self.update = match result {
+            Ok(Some(r)) => {
+                if asked {
+                    self.toast(format!("Wispbar {} is available", r.version), true);
+                }
+                updater::UpdateState::Available(r)
+            }
+            Ok(None) => {
+                if asked {
+                    self.toast(format!("Wispbar {} is the latest version", updater::CURRENT), true);
+                }
+                updater::UpdateState::UpToDate
+            }
+            Err(e) => {
+                if asked {
+                    self.toast(e.clone(), false);
+                }
+                updater::UpdateState::Failed(e)
+            }
+        };
+    }
+
+    fn install_update(&mut self) {
+        let updater::UpdateState::Available(r) = self.update.clone() else { return };
+        self.update = updater::UpdateState::Installing(r.version.clone());
+        self.toast(format!("Installing Wispbar {}…", r.version), true);
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(match updater::install(&r) {
+                Ok(()) => Msg::Installed,
+                Err(e) => Msg::InstallFailed(e),
+            });
+            ctx.request_repaint();
+        });
     }
 }

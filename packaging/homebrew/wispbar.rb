@@ -9,6 +9,9 @@ cask "wispbar" do
   desc "Keyboard-first launcher: apps, files, clipboard, snippets and windows from one line"
   homepage "https://github.com/@REPO@"
 
+  # Wispbar updates itself (Settings › General › Updates); brew upgrade leaves it alone
+  # unless asked with --greedy.
+  auto_updates true
   depends_on macos: ">= :monterey"
 
   app "Wispbar.app"

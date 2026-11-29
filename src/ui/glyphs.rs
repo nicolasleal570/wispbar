@@ -20,6 +20,7 @@ pub const GLYPHS: &[(&str, &str)] = &[
     ("sliders", r#"<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>"#),
     ("shield", r#"<path d="M12 3.5l7 2.8v4.9c0 4.3-2.9 7.6-7 9.3-4.1-1.7-7-5-7-9.3V6.3z"/><path d="M9 12l2.2 2.2L15.5 10"/>"#),
     ("keyboard", r#"<rect x="3" y="6.5" width="18" height="11" rx="2"/><path d="M7 10.5h.01M10.3 10.5h.01M13.7 10.5h.01M17 10.5h.01M8 14h8" stroke-width="2"/>"#),
+    ("download", r#"<path d="M12 4v11M7 10.5l5 5 5-5"/><path d="M5 19.5h14"/>"#),
     ("check", r#"<path d="M5 12.5l4.5 4.5L19 7.5"/>"#),
     ("chev", r#"<path d="M9.5 6l6 6-6 6"/>"#),
     ("chevl", r#"<path d="M14.5 6l-6 6 6 6"/>"#),

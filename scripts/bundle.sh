@@ -27,6 +27,10 @@ die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
 [[ "$(uname)" == "Darwin" ]] || die "build the app on a Mac"
 [[ -n "$VERSION" ]] || die "no version in Cargo.toml"
+# the update key's public half is built into the app; without it, installed copies can't update
+if [[ "$SIGN_IDENTITY" != "-" && -z "$(tr -d '[:space:]' < assets/update-public-key.txt)" ]]; then
+  die "no update key yet — run scripts/make-update-key.sh once"
+fi
 
 say "Wispbar $VERSION (build $BUILD)"
 
@@ -93,7 +97,14 @@ ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
 SHA=$(shasum -a 256 "$ZIP" | cut -d' ' -f1)
 echo "$SHA" > "$ZIP.sha256"
 
+# 6. update signature: installed copies only accept a zip signed with the release key (in your keychain)
+if [[ "$SIGN_IDENTITY" != "-" ]]; then
+  say "update signature"
+  "$APP/Contents/MacOS/$BIN" --update-sign "$ZIP"
+fi
+
 say "done"
 echo "  app:    $APP"
 echo "  zip:    $ZIP"
 echo "  sha256: $SHA"
+[[ -f "$ZIP.sig" ]] && echo "  sig:    $ZIP.sig"

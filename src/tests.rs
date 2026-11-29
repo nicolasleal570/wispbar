@@ -733,12 +733,16 @@ fn settings_rows_work_from_the_keyboard() {
     let mut a = app();
     a.enter_panel(Panel::Settings(0));
     step(&mut a, vec![], Modifiers::NONE);
-    // rows: shortcut, Spotlight, Position, Menu bar, Open at login, Shortcut hints, Aliases, px, hours
+    // rows: shortcut, Spotlight, Position, Menu bar, Open at login, Check updates, Version, Shortcut hints, Aliases, px, hours
     down(&mut a, 6);
     assert_eq!(a.kb_focus, Some(5));
     press(&mut a, Key::Space, Modifiers::NONE);
-    assert!(!a.data.prefs.show_hints, "Space works the focused row's switch");
-    for _ in 0..3 {
+    assert!(!a.data.prefs.check_updates, "Space works the focused row's switch");
+    down(&mut a, 2);
+    assert_eq!(a.kb_focus, Some(7));
+    press(&mut a, Key::Space, Modifiers::NONE);
+    assert!(!a.data.prefs.show_hints);
+    for _ in 0..5 {
         press(&mut a, Key::ArrowUp, Modifiers::NONE);
     }
     assert_eq!(a.kb_focus, Some(2));
@@ -854,4 +858,86 @@ fn the_menu_bar_icon_is_on_by_default_and_can_be_switched_off() {
     down(&mut a, 4);
     press(&mut a, Key::Space, Modifiers::NONE);
     assert!(!a.data.prefs.menu_bar);
+}
+
+// ---------- updates ----------
+
+use crate::updater::{self as up, Release, UpdateState};
+
+fn release(v: &str) -> Release {
+    Release { version: v.into(), notes: String::new(), zip_url: "z".into(), sig_url: "s".into() }
+}
+
+#[test]
+fn versions_compare_by_number_not_text() {
+    assert!(up::is_newer("0.10.0", "0.9.0"));
+    assert!(up::is_newer("v1.0.0", "0.9.9"));
+    assert!(up::is_newer("1.2.1", "1.2"));
+    assert!(!up::is_newer("1.2.0", "1.2.0"));
+    assert!(!up::is_newer("1.1.9", "1.2.0"));
+    assert!(!up::is_newer("1.3.0-beta", "1.3.0"), "a pre-release tag of the same version isn't newer");
+    assert!(!up::is_newer("garbage", "1.0.0"));
+    assert_eq!(up::parse_version("v2.4"), Some((2, 4, 0)));
+}
+
+#[test]
+fn the_release_feed_finds_the_zip_and_its_signature() {
+    let json = r#"{"tag_name":"v0.3.0","body":"  Faster files  ","assets":[
+        {"name":"Wispbar-0.3.0.zip.sha256","browser_download_url":"https://x/sha"},
+        {"name":"Wispbar-0.3.0.zip","browser_download_url":"https://x/zip"},
+        {"name":"Wispbar-0.3.0.zip.sig","browser_download_url":"https://x/sig"}]}"#;
+    let r = up::parse_release(json).unwrap();
+    assert_eq!(r, Release { version: "0.3.0".into(), notes: "Faster files".into(), zip_url: "https://x/zip".into(), sig_url: "https://x/sig".into() });
+
+    let unsigned = r#"{"tag_name":"v0.3.0","assets":[{"name":"Wispbar-0.3.0.zip","browser_download_url":"https://x/zip"}]}"#;
+    assert!(up::parse_release(unsigned).unwrap_err().contains("signature"), "an unsigned release is never offered");
+    assert!(up::parse_release("not json").is_err());
+}
+
+#[test]
+fn only_the_release_key_can_sign_an_update() {
+    let (secret, public) = up::keygen();
+    let zip = b"PK fake zip bytes";
+    let sig = up::sign(zip, &secret).unwrap();
+    assert!(up::verify(zip, &sig, &public).is_ok());
+    assert!(up::verify(b"PK tampered bytes", &sig, &public).is_err(), "a changed download fails");
+    let (_, other_public) = up::keygen();
+    assert!(up::verify(zip, &sig, &other_public).is_err(), "another key's signature fails");
+    assert!(up::verify(zip, &sig, "").is_err(), "a build without a key installs nothing");
+}
+
+#[test]
+fn updates_only_install_into_an_app_bundle() {
+    use std::path::Path;
+    assert_eq!(up::bundle_path(Path::new("/Applications/Wispbar.app/Contents/MacOS/wispbar")).as_deref(), Some(Path::new("/Applications/Wispbar.app")));
+    assert_eq!(up::bundle_path(Path::new("/Users/me/wispbar/target/release/wispbar")), None);
+}
+
+#[test]
+fn a_waiting_update_tops_the_line_and_is_searchable() {
+    let mut a = app();
+    assert!(!root_with(&mut a, "").iter().any(|(t, _)| t == "Wispbar"), "nothing to offer, nothing shown");
+    a.update = UpdateState::Available(release("9.0.0"));
+    let root = root_with(&mut a, "");
+    assert_eq!(root[0], ("Wispbar".to_string(), vec!["Update Wispbar to 9.0.0".to_string()]));
+    let found = root_with(&mut a, "update");
+    assert!(found.iter().any(|(_, items)| items.iter().any(|i| i == "Update Wispbar to 9.0.0")));
+    let it = a.update_item().unwrap();
+    for (label, keys, _) in a.actions_for(&it) {
+        assert!(shortcut_from_label(keys).is_some(), "{label}: “{keys}” isn't a key");
+    }
+}
+
+#[test]
+fn update_checks_report_only_when_asked() {
+    let mut a = app();
+    a.checked(Ok(None), false);
+    assert_eq!(a.update, UpdateState::UpToDate);
+    assert!(a.toast.is_none(), "a background check stays quiet");
+    a.checked(Err("Couldn't reach GitHub".into()), true);
+    assert!(matches!(a.update, UpdateState::Failed(_)));
+    assert!(a.toast.as_ref().is_some_and(|t| !t.1), "Check Now says what went wrong");
+    a.checked(Ok(Some(release("9.0.0"))), false);
+    assert_eq!(a.update, UpdateState::Available(release("9.0.0")));
+    assert!(a.data.prefs.check_updates, "on by default");
 }

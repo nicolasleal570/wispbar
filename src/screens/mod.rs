@@ -60,7 +60,7 @@ pub(crate) fn item_module(it: &Item) -> Module {
         Act::Quicklink(..) => Module::Quicklinks,
         Act::Win(_) => Module::Windows,
         Act::Calc(_) => Module::Calc,
-        Act::Suggest(_) | Act::Settings => Module::Files,
+        Act::Suggest(_) | Act::Settings | Act::Update => Module::Files,
         Act::Go(v) => view_module(v).unwrap_or(Module::Files),
         Act::App(_) | Act::File(_) => Module::Files,
     }

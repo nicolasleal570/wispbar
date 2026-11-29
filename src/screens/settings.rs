@@ -302,6 +302,24 @@ impl App {
                 }
             }
         });
+        group(ui, "Updates");
+        srow(ui, "Check for updates automatically", "Every few hours; you choose when to install", |ui| {
+            toggle(ui, &mut prefs.check_updates);
+        });
+        let (status, ok) = self.update_status();
+        let available = matches!(self.update, crate::updater::UpdateState::Available(_));
+        let busy = matches!(self.update, crate::updater::UpdateState::Checking | crate::updater::UpdateState::Installing(_));
+        srow(ui, &format!("Wispbar {}", crate::updater::CURRENT), &status, |ui| {
+            if available {
+                if primary_button(ui, "Install and Relaunch", &[]).clicked() || kbnav::take(Nav::Activate) {
+                    self.install_update();
+                }
+            } else if busy {
+                status_dot(ui, ok, if matches!(self.update, crate::updater::UpdateState::Checking) { "Checking…" } else { "Installing…" });
+            } else if ghost_button(ui, "Check Now", &[]).clicked() || kbnav::take(Nav::Activate) {
+                self.check_updates(true);
+            }
+        });
         group(ui, "The line");
         srow(ui, "Shortcut hints in footer", "", |ui| {
             toggle(ui, &mut prefs.show_hints);
@@ -574,6 +592,21 @@ impl App {
         if let Some(msg) = &self.shortcut_note {
             ui.add_space(10.0);
             ui.label(egui::RichText::new(msg).font(font(12.5, Weight::Regular)).color(WARNING));
+        }
+    }
+}
+
+impl App {
+    /// The line under the version in Settings › General, and whether it's good news.
+    fn update_status(&self) -> (String, bool) {
+        use crate::updater::UpdateState::*;
+        match &self.update {
+            Idle => ("Not checked yet".into(), true),
+            Checking => ("Looking for a new version".into(), true),
+            UpToDate => ("Up to date".into(), true),
+            Available(r) => (format!("Version {} is ready to install", r.version), true),
+            Installing(v) => (format!("Installing {v}; Wispbar reopens by itself"), true),
+            Failed(e) => (e.clone(), false),
         }
     }
 }

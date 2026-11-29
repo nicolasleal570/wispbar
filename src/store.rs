@@ -83,6 +83,8 @@ pub struct Prefs {
     pub cycle_sizes: bool,
     /// The icon in the menu bar, with Open, Settings and Quit.
     pub menu_bar: bool,
+    /// Look for a new version every few hours, and offer it on the line.
+    pub check_updates: bool,
 }
 
 impl Default for Prefs {
@@ -101,6 +103,7 @@ impl Default for Prefs {
             almost: 0.9,
             cycle_sizes: true,
             menu_bar: true,
+            check_updates: true,
         }
     }
 }
