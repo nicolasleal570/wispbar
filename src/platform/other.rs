@@ -70,3 +70,29 @@ pub fn file_icon(_path: &std::path::Path, _px: u32) -> Option<Vec<u8>> {
 pub fn emoji_image(_e: &str, _px: u32) -> Option<Vec<u8>> {
     None
 }
+
+pub fn app_behind() -> Result<(i32, String), String> {
+    Err("Window management works on macOS".into())
+}
+
+pub struct AxWindow;
+
+impl AxWindow {
+    pub fn of(_pid: i32) -> Result<AxWindow, String> {
+        Err("Window management works on macOS".into())
+    }
+    pub fn frame(&self) -> Result<(f64, f64, f64, f64), String> {
+        Err("Window management works on macOS".into())
+    }
+    pub fn set_frame(&self, _f: (f64, f64, f64, f64)) -> Result<(), String> {
+        Err("Window management works on macOS".into())
+    }
+}
+
+pub fn screen_areas() -> Vec<(f64, f64, f64, f64)> {
+    vec![]
+}
+
+pub fn paste_in_app_behind() -> Result<(), String> {
+    Err("Pasting works on macOS".into())
+}

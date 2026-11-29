@@ -100,12 +100,12 @@ static HOTKEY_STATE: std::sync::Mutex<Option<State>> = std::sync::Mutex::new(Non
 
 /// Runs window command `i` for a system-wide shortcut (the launcher is hidden). Blocking.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn run_from_hotkey(i: usize) {
+pub fn run_from_hotkey(i: usize, screens: Vec<(f64, f64, f64, f64)>) {
     let cmds = commands();
     let Some(cmd) = cmds.get(i) else { return };
     if let Ok(mut st) = HOTKEY_STATE.lock() {
         let st = st.get_or_insert_with(State::default);
-        let _ = execute(cmd, st);
+        let _ = execute(cmd, st, &screens);
     }
 }
 
@@ -365,114 +365,32 @@ mod tests {
 }
 
 // ---------- macOS side ----------
+// Everything goes through the Accessibility API (platform::AxWindow): the one permission setup asks for.
 
-use std::process::Command;
-
-fn self_name() -> String {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
-        .unwrap_or_else(|| "wispbar".into())
-}
-
-pub fn run_jxa(script: &str) -> Result<String, String> {
-    let out = Command::new("osascript")
-        .args(["-l", "JavaScript", "-e", script])
-        .output()
-        .map_err(|e| e.to_string())?;
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-    }
-}
+use crate::platform;
 
 const PERMISSION_HINT: &str =
     "Allow Wispbar in System Settings › Privacy & Security › Accessibility";
 
-/// Hides this app, finds the window that is now in front, and returns (app, frame, screens).
-fn front_window() -> Result<(String, R, Vec<R>), String> {
-    let script = format!(
-        r#"ObjC.import('AppKit');
-var se = Application('System Events');
-var me = '{me}';
-try {{ se.processes.byName(me).visible = false; }} catch (e) {{}}
-delay(0.25);
-try {{
-  var p = se.processes.whose({{frontmost: true}})[0];
-  var w = p.windows[0];
-  var pos = w.position(); var size = w.size();
-  var screens = $.NSScreen.screens; var n = screens.count;
-  var primaryH = screens.objectAtIndex(0).frame.size.height;
-  var out = [];
-  for (var i = 0; i < n; i++) {{
-    var v = screens.objectAtIndex(i).visibleFrame;
-    out.push([v.origin.x, primaryH - (v.origin.y + v.size.height), v.size.width, v.size.height]);
-  }}
-  JSON.stringify({{app: p.name(), x: pos[0], y: pos[1], w: size[0], h: size[1], screens: out}});
-}} catch (e) {{
-  try {{ se.processes.byName(me).visible = true; }} catch (e2) {{}}
-  throw e;
-}}"#,
-        me = self_name()
-    );
-    let s = run_jxa(&script)?;
-    let v: serde_json::Value = serde_json::from_str(&s).map_err(|e| e.to_string())?;
-    let f = |k: &str| v[k].as_f64().unwrap_or(0.0);
-    let screens = v["screens"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|s| {
-                    let s = s.as_array()?;
-                    Some(R::new(s[0].as_f64()?, s[1].as_f64()?, s[2].as_f64()?, s[3].as_f64()?))
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    Ok((v["app"].as_str().unwrap_or("").to_string(), R::new(f("x"), f("y"), f("w"), f("h")), screens))
-}
-
-fn set_frame(app: &str, r: R) -> Result<(), String> {
-    let script = format!(
-        r#"var se = Application('System Events');
-var w = se.processes.byName({app:?}).windows[0];
-w.position = [{x}, {y}]; w.size = [{w}, {h}]; w.position = [{x}, {y}];"#,
-        app = app,
-        x = r.x as i64,
-        y = r.y as i64,
-        w = r.w as i64,
-        h = r.h as i64
-    );
-    run_jxa(&script).map(|_| ())
-}
-
-/// Runs one command against the frontmost window of another app. Blocking; call it off the UI thread.
-pub fn execute(cmd: &WinCmd, st: &mut State) -> Result<String, String> {
-    let (app, win, screens) = front_window().map_err(|e| {
-        if e.contains("-1719") || e.contains("-25211") || e.contains("assistive") || e.contains("not allowed") {
-            PERMISSION_HINT.to_string()
-        } else {
-            e
-        }
-    })?;
-    let target = compute(cmd, &app, win, &screens, &live(), st).ok_or_else(|| "Nothing to do".to_string())?;
-    set_frame(&app, target)?;
+/// Runs one command against the front window of the app behind Wispbar. Blocking; call it off the
+/// UI thread. `screens` comes from `platform::screen_areas()`, read on the main thread.
+pub fn execute(cmd: &WinCmd, st: &mut State, screens: &[(f64, f64, f64, f64)]) -> Result<String, String> {
+    if !platform::accessibility_allowed() {
+        return Err(PERMISSION_HINT.into());
+    }
+    let screens: Vec<R> = screens.iter().map(|&(x, y, w, h)| R::new(x, y, w, h)).collect();
+    let (pid, app) = platform::app_behind()?;
+    let window = platform::AxWindow::of(pid)?;
+    let (x, y, w, h) = window.frame()?;
+    let target = compute(cmd, &app, R::new(x, y, w, h), &screens, &live(), st).ok_or_else(|| "Nothing to do".to_string())?;
+    window.set_frame((target.x, target.y, target.w, target.h))?;
     Ok(format!("{} — {}", cmd.title, app))
 }
 
-/// Hides this app and pastes the clipboard into the app behind it.
+/// Pastes the clipboard into the app behind Wispbar (⌘V). Blocking; call it off the UI thread.
 pub fn paste_into_front_app() -> Result<(), String> {
-    let script = format!(
-        r#"var se = Application('System Events');
-var me = '{me}';
-try {{ se.processes.byName(me).visible = false; }} catch (e) {{}}
-delay(0.2);
-try {{ se.keystroke('v', {{using: 'command down'}}); }} catch (e) {{
-  try {{ se.processes.byName(me).visible = true; }} catch (e2) {{}}
-  throw e;
-}}"#,
-        me = self_name()
-    );
-    run_jxa(&script).map(|_| ()).map_err(|_| PERMISSION_HINT.to_string())
+    if !platform::accessibility_allowed() {
+        return Err(PERMISSION_HINT.into());
+    }
+    platform::paste_in_app_behind()
 }

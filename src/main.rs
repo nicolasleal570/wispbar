@@ -1120,11 +1120,12 @@ impl App {
     fn run_window(&mut self, i: usize) {
         let state = self.win_state.clone();
         let tx = self.tx.clone();
+        let screens = platform::screen_areas();
         std::thread::spawn(move || {
             let cmds = winmgmt::commands();
             let Some(cmd) = cmds.get(i) else { return };
             let mut st = state.lock().unwrap();
-            let _ = match winmgmt::execute(cmd, &mut st) {
+            let _ = match winmgmt::execute(cmd, &mut st, &screens) {
                 Ok(m) => tx.send(Msg::Toast(m, true)),
                 Err(e) => tx.send(Msg::Toast(e, false)),
             };

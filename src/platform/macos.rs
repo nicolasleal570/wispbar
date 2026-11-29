@@ -55,7 +55,9 @@ impl Hotkeys {
             let Some(action) = map.lock().ok().and_then(|m| m.get(&e.id).copied()) else { return };
             let signal = match action {
                 HotkeyAction::Window(i) => {
-                    std::thread::spawn(move || crate::winmgmt::run_from_hotkey(i));
+                    // screens are read here, on the main thread; the window is moved off it
+                    let screens = screen_areas();
+                    std::thread::spawn(move || crate::winmgmt::run_from_hotkey(i, screens));
                     return;
                 }
                 HotkeyAction::Toggle if PANEL_OPEN.load(Ordering::Relaxed) => Signal::TogglePressed,
@@ -227,6 +229,177 @@ pub fn center_window() {
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
     fn AXIsProcessTrusted() -> bool;
+    fn AXUIElementCreateApplication(pid: i32) -> CFTypeRef;
+    fn AXUIElementCopyAttributeValue(element: CFTypeRef, attribute: CFTypeRef, value: *mut CFTypeRef) -> i32;
+    fn AXUIElementSetAttributeValue(element: CFTypeRef, attribute: CFTypeRef, value: CFTypeRef) -> i32;
+    fn AXValueCreate(kind: u32, value: *const std::ffi::c_void) -> CFTypeRef;
+    fn AXValueGetValue(value: CFTypeRef, kind: u32, out: *mut std::ffi::c_void) -> bool;
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGEventCreateKeyboardEvent(source: CFTypeRef, key: u16, down: bool) -> CFTypeRef;
+    fn CGEventSetFlags(event: CFTypeRef, flags: u64);
+    fn CGEventPost(tap: u32, event: CFTypeRef);
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    fn CFRelease(cf: CFTypeRef);
+    fn CFRetain(cf: CFTypeRef) -> CFTypeRef;
+    fn CFArrayGetCount(array: CFTypeRef) -> isize;
+    fn CFArrayGetValueAtIndex(array: CFTypeRef, index: isize) -> CFTypeRef;
+}
+
+type CFTypeRef = *const std::ffi::c_void;
+const AX_VALUE_CGPOINT: u32 = 1;
+const AX_VALUE_CGSIZE: u32 = 2;
+
+// ---------- other apps' windows, through the Accessibility API ----------
+// Only Accessibility is needed: no Apple Events, so macOS never asks to control System Events.
+
+/// An owned Core Foundation object, released when dropped.
+struct Cf(CFTypeRef);
+
+impl Drop for Cf {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: self.0 came from a Create, Copy or Retain call, so this reference is ours.
+            unsafe { CFRelease(self.0) }
+        }
+    }
+}
+
+fn ax_name(name: &str) -> objc2::rc::Retained<objc2_foundation::NSString> {
+    objc2_foundation::NSString::from_str(name)
+}
+
+fn ax_copy(element: CFTypeRef, attribute: &str) -> Option<Cf> {
+    let name = ax_name(attribute);
+    let mut out: CFTypeRef = std::ptr::null();
+    // SAFETY: NSString is toll-free bridged to CFString; `out` receives a +1 reference or stays null.
+    let err = unsafe { AXUIElementCopyAttributeValue(element, objc2::rc::Retained::as_ptr(&name).cast(), &mut out) };
+    (err == 0 && !out.is_null()).then(|| Cf(out))
+}
+
+/// The app in front once Wispbar has stepped aside: (pid, name). Hides Wispbar if it is in front
+/// and waits for macOS to hand the front to the app behind. Safe off the main thread.
+pub fn app_behind() -> Result<(i32, String), String> {
+    use objc2_app_kit::{NSRunningApplication, NSWorkspace};
+    let me = NSRunningApplication::currentApplication();
+    let my_pid = me.processIdentifier();
+    let workspace = NSWorkspace::sharedWorkspace();
+    if workspace.frontmostApplication().is_some_and(|a| a.processIdentifier() == my_pid) {
+        me.hide();
+    }
+    for _ in 0..40 {
+        if let Some(app) = workspace.frontmostApplication() {
+            if app.processIdentifier() != my_pid {
+                let name = app.localizedName().map(|n| n.to_string()).unwrap_or_default();
+                return Ok((app.processIdentifier(), name));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    Err("No app in front".into())
+}
+
+/// The focused window of an app, to read and move.
+pub struct AxWindow(Cf);
+
+impl AxWindow {
+    pub fn of(pid: i32) -> Result<AxWindow, String> {
+        // SAFETY: creates a +1 reference to the app's accessibility element.
+        let app = Cf(unsafe { AXUIElementCreateApplication(pid) });
+        if let Some(w) = ax_copy(app.0, "AXFocusedWindow").or_else(|| ax_copy(app.0, "AXMainWindow")) {
+            return Ok(AxWindow(w));
+        }
+        let windows = ax_copy(app.0, "AXWindows").ok_or("That app has no window to move")?;
+        // SAFETY: AXWindows is a CFArray of AXUIElements. The first one is retained by the array,
+        // so it gets its own retain before the array is released.
+        unsafe {
+            if CFArrayGetCount(windows.0) == 0 {
+                return Err("That app has no window to move".into());
+            }
+            Ok(AxWindow(Cf(CFRetain(CFArrayGetValueAtIndex(windows.0, 0)))))
+        }
+    }
+
+    /// (x, y, width, height), top-left origin on the primary screen.
+    pub fn frame(&self) -> Result<(f64, f64, f64, f64), String> {
+        let pos = ax_copy(self.0 .0, "AXPosition").ok_or("Couldn't read the window's position")?;
+        let size = ax_copy(self.0 .0, "AXSize").ok_or("Couldn't read the window's size")?;
+        let mut p = NSPoint::new(0.0, 0.0);
+        let mut s = objc2_foundation::NSSize::new(0.0, 0.0);
+        // SAFETY: AXPosition holds a CGPoint and AXSize a CGSize; NSPoint/NSSize share their layout.
+        unsafe {
+            AXValueGetValue(pos.0, AX_VALUE_CGPOINT, (&mut p as *mut NSPoint).cast());
+            AXValueGetValue(size.0, AX_VALUE_CGSIZE, (&mut s as *mut objc2_foundation::NSSize).cast());
+        }
+        Ok((p.x, p.y, s.width, s.height))
+    }
+
+    pub fn set_frame(&self, (x, y, w, h): (f64, f64, f64, f64)) -> Result<(), String> {
+        let p = NSPoint::new(x.round(), y.round());
+        let s = objc2_foundation::NSSize::new(w.round(), h.round());
+        // SAFETY: AXValueCreate copies the CGPoint/CGSize it is given and returns a +1 reference.
+        let (pos, size) = unsafe {
+            (
+                Cf(AXValueCreate(AX_VALUE_CGPOINT, (&p as *const NSPoint).cast())),
+                Cf(AXValueCreate(AX_VALUE_CGSIZE, (&s as *const objc2_foundation::NSSize).cast())),
+            )
+        };
+        let set = |attr: &str, v: &Cf| {
+            let name = ax_name(attr);
+            // SAFETY: element and value are live; the name is a bridged CFString.
+            unsafe { AXUIElementSetAttributeValue(self.0 .0, objc2::rc::Retained::as_ptr(&name).cast(), v.0) }
+        };
+        // position, size, position again: a window moved to another screen may resize on arrival
+        let a = set("AXPosition", &pos);
+        let b = set("AXSize", &size);
+        let c = set("AXPosition", &pos);
+        if a != 0 && b != 0 && c != 0 {
+            return Err("That window can't be moved".into());
+        }
+        Ok(())
+    }
+}
+
+/// Each screen's usable area (no menu bar or Dock), top-left origin on the primary screen, the
+/// way the Accessibility API measures windows. Main thread only; empty elsewhere.
+pub fn screen_areas() -> Vec<(f64, f64, f64, f64)> {
+    let Some(mtm) = MainThreadMarker::new() else { return vec![] };
+    let screens = objc2_app_kit::NSScreen::screens(mtm);
+    let Some(primary_h) = screens.firstObject().map(|s| s.frame().size.height) else { return vec![] };
+    screens
+        .iter()
+        .map(|s| {
+            let v = s.visibleFrame();
+            (v.origin.x, primary_h - (v.origin.y + v.size.height), v.size.width, v.size.height)
+        })
+        .collect()
+}
+
+/// Presses ⌘V in the app in front, after Wispbar steps aside.
+pub fn paste_in_app_behind() -> Result<(), String> {
+    app_behind()?;
+    std::thread::sleep(Duration::from_millis(60));
+    const KEY_V: u16 = 9; // kVK_ANSI_V
+    const COMMAND: u64 = 0x0010_0000; // kCGEventFlagMaskCommand
+    const HID_TAP: u32 = 0; // kCGHIDEventTap
+    for down in [true, false] {
+        // SAFETY: a null source is allowed; the event is ours and released after posting.
+        unsafe {
+            let ev = CGEventCreateKeyboardEvent(std::ptr::null(), KEY_V, down);
+            if ev.is_null() {
+                return Err("Couldn't press ⌘V".into());
+            }
+            let ev = Cf(ev);
+            CGEventSetFlags(ev.0, COMMAND);
+            CGEventPost(HID_TAP, ev.0);
+        }
+    }
+    Ok(())
 }
 
 /// System Settings › Accessibility › Display › Reduce motion.
