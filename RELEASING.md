@@ -3,7 +3,7 @@
 Wispbar ships as a zip on GitHub Releases, installed through its own Homebrew tap:
 
 ```
-brew install nicolasleal570/wispbar/wispbar
+brew install nicolasleal570/tap/wispbar
 ```
 
 ## Once
@@ -11,9 +11,9 @@ brew install nicolasleal570/wispbar/wispbar
 1. `scripts/make-signing-cert.sh` — creates the **Wispbar Self-Signed** certificate in your login
    keychain. Back it up (Keychain Access › right-click › Export, as .p12). Every release must be
    signed with this same certificate, or users lose Accessibility and Files & Folders on update.
-2. Create two GitHub repositories: the app, and **homebrew-wispbar** (public — Homebrew requires it).
-   Releases must be public too, so Homebrew can download the zip.
-3. `brew install gh && gh auth login`, then `gh repo clone nicolasleal570/homebrew-wispbar ../homebrew-wispbar`.
+2. The app's GitHub repository must publish public releases, so Homebrew can download the zip.
+   Its cask lives in the shared tap **nicolasleal570/homebrew-tap** (public, one tap for all apps).
+3. `brew install gh && gh auth login`, and have the tap cloned next to this repo at `../homebrew-tap`.
 
 ## Every release
 

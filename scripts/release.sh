@@ -2,7 +2,7 @@
 # Publishes the zip from scripts/bundle.sh on GitHub Releases and points the Homebrew cask at it.
 #
 #   scripts/release.sh
-#   REPO=owner/wispbar TAP_DIR=../homebrew-wispbar scripts/release.sh
+#   REPO=owner/wispbar TAP_DIR=../homebrew-tap scripts/release.sh
 #
 # Needs: gh (logged in), and the tap repository cloned at $TAP_DIR. Asks before anything public.
 set -euo pipefail
@@ -10,7 +10,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 REPO="${REPO:-nicolasleal570/wispbar}"
 OWNER="${REPO%%/*}"
-TAP_DIR="${TAP_DIR:-../homebrew-wispbar}"
+# the shared tap (github.com/<owner>/homebrew-tap) that holds the casks of every app
+TAP_DIR="${TAP_DIR:-../homebrew-tap}"
 
 VERSION=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
 TAG="v$VERSION"
@@ -22,7 +23,7 @@ ask() { read -r -p "$1 [y/N] " a; [[ "$a" == "y" || "$a" == "Y" ]]; }
 
 command -v gh >/dev/null || die "install the GitHub CLI: brew install gh"
 gh auth status >/dev/null 2>&1 || die "log in first: gh auth login"
-[[ -d "$TAP_DIR/.git" ]] || die "clone the tap first: gh repo clone $OWNER/homebrew-wispbar $TAP_DIR"
+[[ -d "$TAP_DIR/.git" ]] || die "clone the tap first: gh repo clone $OWNER/homebrew-tap $TAP_DIR"
 [[ -z "$(git status --porcelain --untracked-files=no)" ]] || die "commit or stash your changes first"
 
 [[ -f "$ZIP" ]] || scripts/bundle.sh
@@ -53,4 +54,4 @@ if ask "Push the cask so brew users get $VERSION?"; then
   (cd "$TAP_DIR" && git push)
 fi
 
-say "done — install with: brew install $OWNER/wispbar/wispbar"
+say "done — install with: brew install $OWNER/tap/wispbar"

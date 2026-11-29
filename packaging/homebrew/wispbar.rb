@@ -1,4 +1,4 @@
-# Template for Casks/wispbar.rb in the tap (github.com/@OWNER@/homebrew-wispbar).
+# Template for Casks/wispbar.rb in the shared tap (github.com/@OWNER@/homebrew-tap).
 # scripts/release.sh fills in the version and checksum.
 cask "wispbar" do
   version "@VERSION@"
