@@ -424,6 +424,8 @@ struct App {
     /// Where the update check stands, and when it last ran.
     update: updater::UpdateState,
     update_checked: Option<Instant>,
+    /// File search has started reading the disk (not before setup asks for Files & Folders).
+    files_started: bool,
 }
 
 /// What `App::build` needs from the outside world; tests pass empty ones.
@@ -450,11 +452,15 @@ impl App {
         let (signal_tx, signals) = channel();
         platform::set_signal_sender(signal_tx.clone(), cc.egui_ctx.clone());
         let hotkeys = if shot.is_none() { platform::Hotkeys::start(cc.egui_ctx.clone(), signal_tx) } else { None };
+        let data = Data::load();
+        // reading Desktop, Documents and Downloads is what makes macOS ask for Files & Folders, so on
+        // first launch the scan waits for setup's permission step instead of asking before it shows
+        let index_now = data.onboarded || shot.is_some();
         let mut app = App::build(Wiring {
             ctx: cc.egui_ctx.clone(),
-            data: Data::load(),
+            data,
             apps: system::scan_apps(),
-            files: system::FileIndex::start(),
+            files: if index_now { system::FileIndex::start() } else { system::FileIndex::empty() },
             shot,
             hotkeys,
             signals,
@@ -466,6 +472,7 @@ impl App {
         if let (Some(_), Ok(v)) = (&app.shot, std::env::var("WISPBAR_SHOT_UPDATE")) {
             app.update = updater::UpdateState::Available(updater::Release { version: v, notes: String::new(), zip_url: String::new(), sig_url: String::new() });
         }
+        app.files_started = index_now;
         if !app.data.onboarded && app.shot.is_none() {
             app.pending_panel = Some(Panel::Onboarding(0));
         }
@@ -538,6 +545,7 @@ impl App {
             conflict: None,
             update: updater::UpdateState::Idle,
             update_checked: None,
+            files_started: true,
         };
         app.apply_prefs();
         app.apply_hotkeys();
@@ -1977,5 +1985,16 @@ impl App {
             });
             ctx.request_repaint();
         });
+    }
+}
+
+impl App {
+    /// Starts the file search scan once, when setup has asked for Files & Folders or is done.
+    fn start_file_index(&mut self) {
+        if !self.files_started {
+            self.files_started = true;
+            self.files = system::FileIndex::start();
+            self.file_cache = (String::from("\u{0}"), vec![], 0);
+        }
     }
 }

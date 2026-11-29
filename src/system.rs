@@ -68,8 +68,7 @@ pub struct FileIndex {
 }
 
 impl FileIndex {
-    /// An index with nothing in it and no scan running (tests).
-    #[cfg(test)]
+    /// An index with nothing in it and no scan running: tests, and first launch until setup is done.
     pub fn empty() -> FileIndex {
         FileIndex { entries: Arc::new(RwLock::new(vec![])), done: Arc::new(RwLock::new(true)) }
     }

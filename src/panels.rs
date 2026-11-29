@@ -67,6 +67,7 @@ impl App {
     pub(crate) fn finish_onboarding(&mut self) {
         self.data.onboarded = true;
         self.dirty = true;
+        self.start_file_index();
         self.leave_panel(true);
     }
 
@@ -81,6 +82,9 @@ impl App {
         // the switch in System Settings › Files & Folders
         if self.status.folders == Some(false) {
             self.status.folders = Some(platform::folders_readable());
+            if self.status.folders == Some(true) {
+                self.start_file_index();
+            }
         }
         self.status.checked = Some(Instant::now());
         self.ctx.request_repaint_after(Duration::from_millis(1600));
@@ -210,6 +214,7 @@ impl App {
                 if matches!(self.panel, Some(Panel::Onboarding(_))) {
                     self.data.onboarded = true;
                     self.dirty = true;
+                    self.start_file_index();
                 }
                 self.leave_panel(false);
                 return;

@@ -445,6 +445,9 @@ impl App {
                 system::open(platform::FILES_SETTINGS);
             } else {
                 self.status.folders = Some(platform::folders_readable());
+                if self.status.folders == Some(true) {
+                    self.start_file_index();
+                }
             }
         }
         let mut login = self.status.login;

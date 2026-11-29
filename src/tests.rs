@@ -941,3 +941,16 @@ fn update_checks_report_only_when_asked() {
     assert_eq!(a.update, UpdateState::Available(release("9.0.0")));
     assert!(a.data.prefs.check_updates, "on by default");
 }
+
+#[test]
+fn file_search_waits_for_setup_before_reading_folders() {
+    // on first launch nothing reads Desktop, Documents or Downloads until setup asks for them
+    let mut a = app_with(Data::from_json(""));
+    a.files_started = false;
+    a.data.onboarded = false;
+    a.enter_panel(Panel::Onboarding(0));
+    step(&mut a, vec![], Modifiers::NONE);
+    assert!(!a.files_started);
+    a.finish_onboarding();
+    assert!(a.files_started, "finishing setup starts file search");
+}
