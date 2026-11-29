@@ -6,6 +6,8 @@ mod search;
 mod emoji;
 mod store;
 mod system;
+#[cfg(test)]
+mod tests;
 mod ui;
 mod winmgmt;
 
@@ -90,6 +92,20 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(app))
         }),
     )
+}
+
+/// The screen a module shortcut opens.
+fn module_view(module: &str) -> Option<View> {
+    Some(match module {
+        "clipboard" => View::Clipboard,
+        "emoji" => View::Emoji,
+        "files" => View::Files,
+        "notes" => View::Notes,
+        "snippets" => View::Snippets,
+        "quicklinks" => View::Quicklinks,
+        "windows" => View::Windows,
+        _ => return None,
+    })
 }
 
 /// ↓, or the Vim (⌃J) and Emacs (⌃N) equivalents.
@@ -367,6 +383,22 @@ struct App {
     /// The onboarding's practice line.
     practice: screens::Practice,
     skip_private: Arc<std::sync::atomic::AtomicBool>,
+    /// False in tests: nothing is written to the user's data file.
+    persist: bool,
+}
+
+/// What `App::build` needs from the outside world; tests pass empty ones.
+struct Wiring {
+    ctx: egui::Context,
+    data: Data,
+    apps: Vec<system::AppEntry>,
+    files: system::FileIndex,
+    shot: Option<String>,
+    hotkeys: Option<platform::Hotkeys>,
+    signals: Receiver<platform::Signal>,
+    clip_rx: Option<Receiver<String>>,
+    clipboard: Option<arboard::Clipboard>,
+    skip_private: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl App {
@@ -374,13 +406,32 @@ impl App {
         eprintln!("{}", theme::install_fonts(&cc.egui_ctx));
         theme::apply_visuals(&cc.egui_ctx);
 
-        let (tx, rx) = channel();
         let skip_private = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let clip_rx = if shot.is_none() { Some(platform::watch_pasteboard(cc.egui_ctx.clone(), skip_private.clone())) } else { None };
         let (signal_tx, signals) = channel();
         let hotkeys = if shot.is_none() { platform::Hotkeys::start(cc.egui_ctx.clone(), signal_tx) } else { None };
-        let mut app = App {
+        let mut app = App::build(Wiring {
+            ctx: cc.egui_ctx.clone(),
             data: Data::load(),
+            apps: system::scan_apps(),
+            files: system::FileIndex::start(),
+            shot,
+            hotkeys,
+            signals,
+            clip_rx,
+            clipboard: arboard::Clipboard::new().ok(),
+            skip_private,
+        });
+        if !app.data.onboarded && app.shot.is_none() {
+            app.pending_panel = Some(Panel::Onboarding(0));
+        }
+        app
+    }
+
+    fn build(w: Wiring) -> App {
+        let (tx, rx) = channel();
+        let mut app = App {
+            data: w.data,
             view: View::Root,
             stack: vec![],
             query: String::new(),
@@ -390,18 +441,18 @@ impl App {
             actions_open: false,
             action_sel: 0,
             toast: None,
-            apps: system::scan_apps(),
-            files: system::FileIndex::start(),
+            apps: w.apps,
+            files: w.files,
             file_cache: (String::from("\u{0}"), vec![], 0),
             win_cmds: winmgmt::commands(),
             win_state: Arc::new(Mutex::new(winmgmt::State::default())),
-            clip_rx,
-            clipboard: arboard::Clipboard::new().ok(),
+            clip_rx: w.clip_rx,
+            clipboard: w.clipboard,
             tx,
             rx,
             form: Form { name: String::new(), text: String::new(), keyword: String::new(), error: String::new(), error_field: 0, editing: None },
             arg: String::new(),
-            shot,
+            shot: w.shot,
             frame: 0,
             shot_sent: false,
             dirty: false,
@@ -409,9 +460,9 @@ impl App {
             expanded: false,
             action_query: String::new(),
             last_h: WIN_H,
-            ctx: cc.egui_ctx.clone(),
-            hotkeys,
-            signals,
+            ctx: w.ctx,
+            hotkeys: w.hotkeys,
+            signals: w.signals,
             hidden_at: None,
             was_focused: None,
             configured: false,
@@ -429,13 +480,11 @@ impl App {
             rem_buf: String::new(),
             hours_buf: String::new(),
             practice: screens::Practice::default(),
-            skip_private,
+            skip_private: w.skip_private,
+            persist: true,
         };
         app.apply_prefs();
         app.apply_hotkeys();
-        if !app.data.onboarded && app.shot.is_none() {
-            app.pending_panel = Some(Panel::Onboarding(0));
-        }
         app
     }
 
@@ -484,7 +533,19 @@ impl App {
 
     /// Registers every shortcut from Settings (modules that are off get none).
     fn apply_hotkeys(&mut self) {
+        let bindings = self.hotkey_bindings();
         let Some(h) = &self.hotkeys else { return };
+        let (report, failed) = h.apply(&bindings);
+        eprintln!("{report}");
+        self.shortcut_note = if failed.is_empty() {
+            None
+        } else {
+            Some(format!("macOS refused {}. Another app may be using it.", failed.iter().map(|f| screens::spec_label(f)).collect::<Vec<_>>().join(", ")))
+        };
+    }
+
+    /// The system-wide shortcuts to register: what each saved shortcut does.
+    fn hotkey_bindings(&self) -> Vec<(String, platform::HotkeyAction)> {
         let modules = ["clipboard", "emoji", "files", "notes", "snippets", "quicklinks", "windows"];
         let mut bindings = vec![];
         for (id, spec) in &self.data.hotkeys {
@@ -501,17 +562,12 @@ impl App {
                 bindings.push((spec.clone(), a));
             }
         }
-        let (report, failed) = h.apply(&bindings);
-        eprintln!("{report}");
-        self.shortcut_note = if failed.is_empty() {
-            None
-        } else {
-            Some(format!("macOS refused {}. Another app may be using it.", failed.iter().map(|f| screens::spec_label(f)).collect::<Vec<_>>().join(", ")))
-        };
+        bindings.sort_by(|a, b| a.0.cmp(&b.0));
+        bindings
     }
 
     fn save(&mut self) {
-        if self.shot.is_none() {
+        if self.shot.is_none() && self.persist {
             self.data.save();
         }
         self.dirty = false;
@@ -1206,6 +1262,17 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.frame(ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.save();
+    }
+}
+
+impl App {
+    /// One frame: input, then drawing. Everything eframe-specific stays in `update`.
+    fn frame(&mut self, ctx: &egui::Context) {
         self.frame += 1;
         self.image_budget.set(24);
         self.receive(ctx);
@@ -1274,12 +1341,6 @@ impl eframe::App for App {
         }
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.save();
-    }
-}
-
-impl App {
     fn receive(&mut self, _ctx: &egui::Context) {
         let mut new_clips = vec![];
         if let Some(rx) = &self.clip_rx {
@@ -1326,11 +1387,7 @@ impl App {
                 platform::Signal::Open(_) if self.panel.is_some() => {}
                 platform::Signal::Open(module) => {
                     self.reset_to_root();
-                    let v = match module {
-                        "clipboard" => Some(View::Clipboard),
-                        "emoji" => Some(View::Emoji),
-                        _ => None,
-                    };
+                    let v = module_view(module);
                     if let Some(v) = v {
                         self.go(v);
                     }

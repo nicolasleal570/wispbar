@@ -11,6 +11,8 @@ mod onboarding;
 mod settings;
 
 pub(crate) use hotkeys::{spec_from_press, spec_label};
+#[cfg(test)]
+pub(crate) use hotkeys::spec_keys;
 pub(crate) use onboarding::{Practice, LAST_STEP, ONBOARDING_SIZE, PERMISSIONS_STEP};
 pub(crate) use settings::{SETTINGS_SIZE, TABS};
 pub(crate) const TAB_COUNT: usize = TABS.len();

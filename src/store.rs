@@ -157,10 +157,13 @@ fn path() -> PathBuf {
 
 impl Data {
     pub fn load() -> Data {
-        let mut d: Data = std::fs::read_to_string(path())
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+        Data::from_json(&std::fs::read_to_string(path()).unwrap_or_default())
+    }
+
+    /// Reads saved data, filling in whatever an older version didn't write. Unreadable data starts fresh.
+    pub fn from_json(s: &str) -> Data {
+        // "{}" rather than Default: serde's field defaults (shortcuts, retention) apply to new installs too
+        let mut d: Data = serde_json::from_str(s).or_else(|_| serde_json::from_str("{}")).expect("empty data parses");
         if d.clipboard_keep.is_empty() {
             d.clipboard_keep = default_retention();
         }

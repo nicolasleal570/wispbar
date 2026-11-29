@@ -68,6 +68,12 @@ pub struct FileIndex {
 }
 
 impl FileIndex {
+    /// An index with nothing in it and no scan running (tests).
+    #[cfg(test)]
+    pub fn empty() -> FileIndex {
+        FileIndex { entries: Arc::new(RwLock::new(vec![])), done: Arc::new(RwLock::new(true)) }
+    }
+
     pub fn start() -> FileIndex {
         let idx = FileIndex { entries: Arc::new(RwLock::new(vec![])), done: Arc::new(RwLock::new(false)) };
         let me = idx.clone();
