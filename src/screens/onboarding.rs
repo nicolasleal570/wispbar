@@ -368,10 +368,18 @@ impl App {
                 paint_row(&p, rr, &RowIcon::Bare(g), &RowSpec { title: t, ..Default::default() }, i == 0, false);
             }
         } else if rows.is_empty() {
-            p.text(pos2(demo.center().x, y + 40.0), Align2::CENTER_CENTER, "No match — esc clears", font(12.5, Weight::Regular), TEXT3);
+            p.text(pos2(demo.center().x, y + 40.0), Align2::CENTER_CENTER, "Nothing matches — esc clears", font(12.5, Weight::Regular), TEXT3);
         } else {
-            for (i, (_, icon, title)) in rows.iter().enumerate() {
-                let rr = Rect::from_min_size(pos2(demo.left(), y + i as f32 * 38.0), vec2(demo.width(), 38.0));
+            let mut header_done = false;
+            for (i, (_, icon, title, fallback)) in rows.iter().enumerate() {
+                if *fallback && !header_done {
+                    header_done = true;
+                    let label = format!("Use “{}” with", pr.text);
+                    paint_section(&p, Rect::from_min_size(pos2(demo.left() - 4.0, y), vec2(demo.width(), 26.0)), &label);
+                    y += 24.0;
+                }
+                let rr = Rect::from_min_size(pos2(demo.left(), y), vec2(demo.width(), 38.0));
+                y += 38.0;
                 let spec = RowSpec { title, mono: pr.scope == Some(0), ..Default::default() };
                 paint_row(&p, rr, icon, &spec, i == sel, false);
             }
@@ -519,8 +527,9 @@ pub struct Practice {
 }
 
 impl Practice {
-    /// The rows under the line right now: (module index, icon, title), filtered by what was typed.
-    pub fn rows(&self) -> Vec<(usize, RowIcon, String)> {
+    /// The rows under the line right now: (module index, icon, title, fallback). Like the real line,
+    /// typed text never empties it: modules that don't match are offered under "Use … with".
+    pub fn rows(&self) -> Vec<(usize, RowIcon, String, bool)> {
         let q = self.text.to_lowercase();
         let all: Vec<(usize, RowIcon, String)> = match self.scope {
             None => PRACTICE_MODULES
@@ -544,6 +553,11 @@ impl Practice {
                 PRACTICE_ENTRIES[m].iter().map(|t| (m, RowIcon::Neutral(icon), t.to_string())).collect()
             }
         };
-        all.into_iter().filter(|r| q.is_empty() || r.2.to_lowercase().contains(&q)).collect()
+        let (hits, rest): (Vec<_>, Vec<_>) = all.into_iter().partition(|r| q.is_empty() || r.2.to_lowercase().contains(&q));
+        let mut out: Vec<_> = hits.into_iter().map(|(m, i, t)| (m, i, t, false)).collect();
+        if self.scope.is_none() {
+            out.extend(rest.into_iter().map(|(m, i, t)| (m, i, t, true)));
+        }
+        out
     }
 }
