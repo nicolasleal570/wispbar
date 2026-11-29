@@ -1526,6 +1526,12 @@ impl App {
                     let it = item.clone();
                     self.run(&it, a.2);
                 }
+            } else if let Some(how) = self.pressed_action(ctx, item) {
+                // the shortcuts shown beside each action work here too
+                self.actions_open = false;
+                self.action_query.clear();
+                let it = item.clone();
+                self.run(&it, how);
             }
             return;
         }
@@ -1583,22 +1589,9 @@ impl App {
                 self.run(&it, ActionId::Primary);
                 return;
             }
-            if consume(Key::X, Modifiers::CTRL | Modifiers::SHIFT) && matches!(it.act, Act::Clip(_)) {
-                self.run(&it, ActionId::ClearAll);
+            if let Some(how) = self.pressed_action(ctx, &it) {
+                self.run(&it, how);
                 return;
-            }
-            if consume(Key::E, Modifiers::COMMAND) && self.actions_for(&it).iter().any(|a| a.2 == ActionId::Edit) {
-                self.run(&it, ActionId::Edit);
-                return;
-            }
-            if consume(Key::X, Modifiers::CTRL) && self.actions_for(&it).iter().any(|a| a.2 == ActionId::Delete) {
-                self.run(&it, ActionId::Delete);
-                return;
-            }
-            if consume(Key::C, Modifiers::COMMAND | Modifiers::SHIFT) {
-                if let Act::App(p) | Act::File(p) = &it.act {
-                    self.copy_and_close(&p.display().to_string(), "path");
-                }
             }
         }
         if consume(Key::Escape, Modifiers::NONE) {
@@ -1618,6 +1611,52 @@ impl App {
             }
         }
     }
+}
+
+impl App {
+    /// The action whose shortcut (as shown beside it, like "⌘E" or "⌃⇧X") was just pressed.
+    /// Plain ↵ is left to the caller.
+    fn pressed_action(&self, ctx: &egui::Context, it: &Item) -> Option<ActionId> {
+        // longest first, so ⌃⇧X isn't taken for ⌃X
+        let mut acts = self.actions_for(it);
+        acts.sort_by_key(|a| std::cmp::Reverse(a.1.chars().count()));
+        acts.into_iter().find(|a| a.1 != "↵" && shortcut_from_label(a.1).is_some_and(|(m, k)| consume_shortcut(ctx, m, k))).map(|a| a.2)
+    }
+}
+
+/// "⇧⌘C" → (⇧⌘, C). None for labels that aren't a single key with modifiers.
+fn shortcut_from_label(label: &str) -> Option<(Modifiers, Key)> {
+    let mut m = Modifiers::NONE;
+    let mut key = None;
+    for c in label.chars() {
+        match c {
+            '⌘' => m = m | Modifiers::COMMAND,
+            '⌃' => m = m | Modifiers::CTRL,
+            '⌥' => m = m | Modifiers::ALT,
+            '⇧' => m = m | Modifiers::SHIFT,
+            '↵' => key = Some(Key::Enter),
+            '⌫' => key = Some(Key::Backspace),
+            c => key = Key::from_name(&c.to_uppercase().to_string()),
+        }
+    }
+    key.map(|k| (m, k))
+}
+
+/// Like `consume_key`, but also catches ⌘C / ⌘X / ⌘V, which egui reports as clipboard events.
+fn consume_shortcut(ctx: &egui::Context, m: Modifiers, k: Key) -> bool {
+    ctx.input_mut(|i| {
+        if i.consume_key(m, k) {
+            return true;
+        }
+        if !m.command || !i.modifiers.matches_exact(m) {
+            return false;
+        }
+        let before = i.events.len();
+        i.events.retain(|e| {
+            !matches!((e, k), (egui::Event::Copy, Key::C) | (egui::Event::Cut, Key::X) | (egui::Event::Paste(_), Key::V))
+        });
+        i.events.len() != before
+    })
 }
 
 fn title_case(s: &str) -> String {
