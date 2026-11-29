@@ -2,6 +2,7 @@ mod calc;
 mod emoji;
 mod store;
 mod system;
+mod ui;
 mod winmgmt;
 
 use eframe::egui::{
@@ -14,22 +15,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use store::Data;
 
-// ---------- look (dark theme) ----------
-const WIN_W: f32 = 750.0;
-const WIN_H: f32 = 475.0;
-const HEADER_H: f32 = 52.0;
-const FOOTER_H: f32 = 42.0;
-const ROW_H: f32 = 40.0;
-const RADIUS: u8 = 12;
-
-const BG: Color32 = Color32::from_rgb(28, 28, 30);
-const BG_FOOTER: Color32 = Color32::from_rgb(34, 34, 37);
-const FG: Color32 = Color32::from_rgb(238, 238, 240);
-const FG60: Color32 = Color32::from_rgb(152, 152, 158);
-const FG40: Color32 = Color32::from_rgb(108, 108, 114);
-const LINE: Color32 = Color32::from_rgb(48, 48, 52);
-const SELECT: Color32 = Color32::from_rgb(52, 52, 56);
-const ACCENT: Color32 = Color32::from_rgb(255, 99, 99);
+// ---------- look: every colour, size and font comes from the Ledger theme ----------
+use ui::theme::{self, *};
 
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
@@ -218,27 +205,20 @@ fn glyph_item(id: &str, title: &str, subtitle: &str, g: Glyph, c: Color32, act: 
     }
 }
 
-const RED: Color32 = Color32::from_rgb(235, 87, 87);
-const ORANGE: Color32 = Color32::from_rgb(242, 153, 74);
-const YELLOW: Color32 = Color32::from_rgb(230, 190, 60);
-const GREEN: Color32 = Color32::from_rgb(76, 175, 110);
-const BLUE: Color32 = Color32::from_rgb(64, 140, 240);
-const PURPLE: Color32 = Color32::from_rgb(150, 110, 230);
-const GRAY: Color32 = Color32::from_rgb(120, 120, 128);
 
 /// The core commands shown in the root search.
 fn core_commands() -> Vec<Item> {
     vec![
-        glyph_item("cmd.files", "Search Files", "File Search", Glyph::Search, BLUE, Act::Go(View::Files)),
-        glyph_item("cmd.emoji", "Search Emoji & Symbols", "Emoji & Symbols", Glyph::Emoji, YELLOW, Act::Go(View::Emoji)),
-        glyph_item("cmd.clipboard", "Clipboard History", "Clipboard History", Glyph::Clipboard, RED, Act::Go(View::Clipboard)),
-        glyph_item("cmd.notes", "Search Notes", "Notes", Glyph::Note, ORANGE, Act::Go(View::Notes)),
-        glyph_item("cmd.note.create", "Create Note", "Notes", Glyph::NotePlus, ORANGE, Act::CreateNote),
-        glyph_item("cmd.snippets", "Search Snippets", "Snippets", Glyph::Snippet, PURPLE, Act::Go(View::Snippets)),
-        glyph_item("cmd.snippet.create", "Create Snippet", "Snippets", Glyph::SnippetPlus, PURPLE, Act::Go(View::CreateSnippet)),
-        glyph_item("cmd.quicklinks", "Search Quicklinks", "Quicklinks", Glyph::Link, GREEN, Act::Go(View::Quicklinks)),
-        glyph_item("cmd.quicklink.create", "Create Quicklink", "Quicklinks", Glyph::LinkPlus, GREEN, Act::Go(View::CreateQuicklink)),
-        glyph_item("cmd.windows", "Window Management", "Window Management", Glyph::Window, BLUE, Act::Go(View::Windows)),
+        glyph_item("cmd.files", "Search Files", "File Search", Glyph::Search, MOD_FILES, Act::Go(View::Files)),
+        glyph_item("cmd.emoji", "Search Emoji & Symbols", "Emoji & Symbols", Glyph::Emoji, MOD_EMOJI, Act::Go(View::Emoji)),
+        glyph_item("cmd.clipboard", "Clipboard History", "Clipboard History", Glyph::Clipboard, MOD_CLIPBOARD, Act::Go(View::Clipboard)),
+        glyph_item("cmd.notes", "Search Notes", "Notes", Glyph::Note, MOD_NOTES, Act::Go(View::Notes)),
+        glyph_item("cmd.note.create", "Create Note", "Notes", Glyph::NotePlus, MOD_NOTES, Act::CreateNote),
+        glyph_item("cmd.snippets", "Search Snippets", "Snippets", Glyph::Snippet, MOD_SNIPPETS, Act::Go(View::Snippets)),
+        glyph_item("cmd.snippet.create", "Create Snippet", "Snippets", Glyph::SnippetPlus, MOD_SNIPPETS, Act::Go(View::CreateSnippet)),
+        glyph_item("cmd.quicklinks", "Search Quicklinks", "Quicklinks", Glyph::Link, MOD_QUICKLINKS, Act::Go(View::Quicklinks)),
+        glyph_item("cmd.quicklink.create", "Create Quicklink", "Quicklinks", Glyph::LinkPlus, MOD_QUICKLINKS, Act::Go(View::CreateQuicklink)),
+        glyph_item("cmd.windows", "Window Management", "Window Management", Glyph::Window, MOD_WINDOWS, Act::Go(View::Windows)),
     ]
 }
 
@@ -311,15 +291,8 @@ struct App {
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>, shot: Option<String>) -> App {
-        setup_fonts(&cc.egui_ctx);
-        let mut style = (*cc.egui_ctx.style()).clone();
-        style.visuals = egui::Visuals::dark();
-        style.visuals.selection.bg_fill = Color32::from_rgb(70, 90, 140);
-        style.visuals.extreme_bg_color = Color32::from_rgb(40, 40, 44);
-        style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(44, 44, 48);
-        style.visuals.text_cursor.stroke = Stroke::new(2.0, FG);
-        style.spacing.item_spacing = vec2(8.0, 6.0);
-        cc.egui_ctx.set_style(style);
+        eprintln!("{}", theme::install_fonts(&cc.egui_ctx));
+        theme::apply_visuals(&cc.egui_ctx);
 
         let (tx, rx) = channel();
         let clip_rx = if shot.is_none() { Some(system::watch_clipboard(cc.egui_ctx.clone())) } else { None };
@@ -467,7 +440,7 @@ impl App {
                         title: n.title(),
                         subtitle: String::new(),
                         accessory: relative_time(n.modified),
-                        icon: Icon::Glyph(Glyph::Note, ORANGE),
+                        icon: Icon::Glyph(Glyph::Note, MOD_NOTES),
                         act: Act::Note(n.id.clone()),
                     })
                     .collect();
@@ -484,7 +457,7 @@ impl App {
                         title: s.name.clone(),
                         subtitle: String::new(),
                         accessory: s.keyword.clone(),
-                        icon: Icon::Glyph(Glyph::Snippet, PURPLE),
+                        icon: Icon::Glyph(Glyph::Snippet, MOD_SNIPPETS),
                         act: Act::Snippet(s.id.clone()),
                     })
                     .collect();
@@ -567,7 +540,7 @@ impl App {
                     title: r.input.clone(),
                     subtitle: r.output.clone(),
                     accessory: format!("{}|{}", r.in_label, r.out_label),
-                    icon: Icon::Glyph(Glyph::Calc, GRAY),
+                    icon: Icon::Glyph(Glyph::Calc, MOD_CALC),
                     act: Act::Calc(r.copy.clone()),
                 }],
             });
@@ -614,8 +587,8 @@ impl App {
         out.push(Section {
             title: format!("Use \"{}\" with…", self.query.trim()),
             items: vec![
-                glyph_item("fallback.files", "Search Files", "File Search", Glyph::Search, BLUE, Act::Go(View::Files)),
-                glyph_item("fallback.emoji", "Search Emoji & Symbols", "Emoji & Symbols", Glyph::Emoji, YELLOW, Act::Go(View::Emoji)),
+                glyph_item("fallback.files", "Search Files", "File Search", Glyph::Search, MOD_FILES, Act::Go(View::Files)),
+                glyph_item("fallback.emoji", "Search Emoji & Symbols", "Emoji & Symbols", Glyph::Emoji, MOD_EMOJI, Act::Go(View::Emoji)),
             ],
         });
         out
@@ -816,7 +789,7 @@ fn file_item(name: &str, p: &std::path::Path, is_dir: bool) -> Item {
         title: name.into(),
         subtitle: system::home_relative(p.parent().unwrap_or(p)),
         accessory: String::new(),
-        icon: if name.ends_with(".app") { Icon::App(name.trim_end_matches(".app").into()) } else { Icon::Glyph(if is_dir { Glyph::Folder } else { Glyph::File }, if is_dir { BLUE } else { GRAY }) },
+        icon: if name.ends_with(".app") { Icon::App(name.trim_end_matches(".app").into()) } else { Icon::Glyph(if is_dir { Glyph::Folder } else { Glyph::File }, if is_dir { MOD_FILES } else { MOD_NEUTRAL }) },
         act: Act::File(p.to_path_buf()),
     }
 }
@@ -830,7 +803,7 @@ fn quicklink_item(l: &store::Quicklink, arg: Option<String>) -> Item {
             _ => l.link.clone(),
         },
         accessory: "Quicklink".into(),
-        icon: Icon::Glyph(Glyph::Link, GREEN),
+        icon: Icon::Glyph(Glyph::Link, MOD_QUICKLINKS),
         act: Act::Quicklink(l.id.clone(), arg),
     }
 }
@@ -871,9 +844,9 @@ fn clip_kind(t: &str) -> ClipKind {
 fn clip_item(i: usize, text: &str) -> Item {
     let first: String = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(70).collect();
     let icon = match clip_kind(text) {
-        ClipKind::Link => Icon::Glyph(Glyph::Link, GREEN),
+        ClipKind::Link => Icon::Glyph(Glyph::Link, MOD_QUICKLINKS),
         ClipKind::Color(c) => Icon::Swatch(c),
-        ClipKind::Text => Icon::Glyph(Glyph::Text, GRAY),
+        ClipKind::Text => Icon::Glyph(Glyph::Text, MOD_NEUTRAL),
     };
     Item { id: String::new(), title: first, subtitle: String::new(), accessory: String::new(), icon, act: Act::Clip(i) }
 }
@@ -893,45 +866,20 @@ fn relative_time(ts: i64) -> String {
     }
 }
 
-fn setup_fonts(ctx: &egui::Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    // Prefer a system UI font and a symbol font for key caps when they exist.
-    let candidates = [
-        ("ui", "/System/Library/Fonts/Supplemental/Arial.ttf"),
-        ("ui", "/Library/Fonts/Arial.ttf"),
-        ("ui", "C:\\Windows\\Fonts\\segoeui.ttf"),
-    ];
-    for (name, path) in candidates {
-        if let Ok(bytes) = std::fs::read(path) {
-            fonts.font_data.insert(name.into(), Arc::new(egui::FontData::from_owned(bytes)));
-            fonts.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, name.into());
-            break;
-        }
-    }
-    for path in ["/System/Library/Fonts/Apple Symbols.ttf", "C:\\Windows\\Fonts\\seguisym.ttf"] {
-        if let Ok(bytes) = std::fs::read(path) {
-            fonts.font_data.insert("symbols".into(), Arc::new(egui::FontData::from_owned(bytes)));
-            fonts.families.get_mut(&FontFamily::Proportional).unwrap().push("symbols".into());
-            fonts.families.get_mut(&FontFamily::Monospace).unwrap().push("symbols".into());
-            break;
-        }
-    }
-    ctx.set_fonts(fonts);
-}
 
 // ---------- drawing helpers ----------
 
 fn app_color(name: &str) -> Color32 {
-    let palette = [RED, ORANGE, YELLOW, GREEN, BLUE, PURPLE, Color32::from_rgb(60, 180, 190), Color32::from_rgb(220, 90, 160)];
+    let palette = APP_PALETTE;
     let h = name.bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ b as u32);
     palette[(h % palette.len() as u32) as usize]
 }
 
 fn draw_glyph(p: &egui::Painter, r: Rect, g: Glyph, c: Color32) {
-    let s = Stroke::new(1.5, Color32::WHITE);
+    let s = Stroke::new(1.5, ON_MODULE);
     p.rect_filled(r, CornerRadius::same(5), c);
     let r = r.shrink(4.5);
-    let w = Color32::WHITE;
+    let w = ON_MODULE;
     match g {
         Glyph::Search => {
             p.circle_stroke(r.center() - vec2(1.5, 1.5), r.width() * 0.32, s);
@@ -1000,7 +948,7 @@ fn draw_glyph(p: &egui::Painter, r: Rect, g: Glyph, c: Color32) {
 /// A small screen with the window's target region, worked out with the real layout math.
 fn draw_win_icon(p: &egui::Painter, r: Rect, cmd: &winmgmt::WinCmd, big: bool) {
     let frame = r;
-    p.rect_filled(frame, CornerRadius::same(if big { 8 } else { 4 }), Color32::from_rgb(58, 58, 64));
+    p.rect_filled(frame, CornerRadius::same(if big { 8 } else { 4 }), KEY_FILL);
     let inner = frame.shrink(if big { 6.0 } else { 2.5 });
     let screen = winmgmt::R::new(0.0, 0.0, 1000.0, 1000.0);
     let win = winmgmt::R::new(300.0, 300.0, 400.0, 400.0);
@@ -1022,11 +970,11 @@ fn draw_win_icon(p: &egui::Painter, r: Rect, cmd: &winmgmt::WinCmd, big: bool) {
     };
     let moves = matches!(cmd.kind, winmgmt::Kind::Smaller | winmgmt::Kind::Larger | winmgmt::Kind::Nudge(_) | winmgmt::Kind::Move(_) | winmgmt::Kind::Center | winmgmt::Kind::Restore | winmgmt::Kind::Display(_));
     if moves {
-        p.rect_stroke(to_rect(win), CornerRadius::same(2), Stroke::new(1.0, Color32::from_gray(140)), StrokeKind::Inside);
+        p.rect_stroke(to_rect(win), CornerRadius::same(2), Stroke::new(1.0, TEXT3), StrokeKind::Inside);
     }
     if let Some(t) = target {
         let t = if matches!(cmd.kind, winmgmt::Kind::Display(_)) { winmgmt::R::new(t.x - 1000.0 + 500.0, t.y, t.w * 0.5, t.h) } else { t };
-        p.rect_filled(to_rect(t), CornerRadius::same(2), Color32::WHITE);
+        p.rect_filled(to_rect(t), CornerRadius::same(2), TEXT);
     }
 }
 
@@ -1036,7 +984,7 @@ fn paint_icon(p: &egui::Painter, r: Rect, icon: &Icon, cmds: &[winmgmt::WinCmd])
             let c = app_color(name);
             p.rect_filled(r, CornerRadius::same(5), c);
             let letter: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-            p.text(r.center(), Align2::CENTER_CENTER, letter, FontId::proportional(12.0), Color32::WHITE);
+            p.text(r.center(), Align2::CENTER_CENTER, letter, FontId::proportional(12.0), ON_MODULE);
         }
         Icon::Glyph(g, c) => draw_glyph(p, r, *g, *c),
         Icon::Win(i) => {
@@ -1052,11 +1000,11 @@ fn paint_icon(p: &egui::Painter, r: Rect, icon: &Icon, cmds: &[winmgmt::WinCmd])
 }
 
 fn key_cap(ui: &mut egui::Ui, text: &str) {
-    let galley = ui.painter().layout_no_wrap(text.into(), FontId::proportional(12.0), FG60);
+    let galley = ui.painter().layout_no_wrap(text.into(), FontId::proportional(12.0), TEXT2);
     let size = vec2(galley.size().x + 10.0, 20.0);
     let (r, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(r, CornerRadius::same(4), Color32::from_rgb(52, 52, 56));
-    ui.painter().galley(r.center() - galley.size() / 2.0, galley, FG60);
+    ui.painter().rect_filled(r, CornerRadius::same(KEY_RADIUS), KEY_FILL);
+    ui.painter().galley(r.center() - galley.size() / 2.0, galley, TEXT2);
 }
 
 // ---------- the frame ----------
@@ -1089,7 +1037,7 @@ impl eframe::App for App {
                 title: n.to_string(),
                 subtitle: String::new(),
                 accessory: String::new(),
-                icon: Icon::Glyph(Glyph::Emoji, YELLOW),
+                icon: Icon::Glyph(Glyph::Emoji, MOD_EMOJI),
                 act: Act::Emoji(e.to_string()),
             })
         } else {
@@ -1101,12 +1049,12 @@ impl eframe::App for App {
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
             let full = ui.max_rect();
             let painter = ui.painter().clone();
-            painter.rect_filled(full, CornerRadius::same(RADIUS), BG);
+            painter.rect_filled(full, CornerRadius::same(WIN_RADIUS), BG);
             let header = Rect::from_min_size(full.min, vec2(full.width(), HEADER_H));
             let footer = Rect::from_min_max(pos2(full.left(), full.bottom() - FOOTER_H), full.max);
             let body = Rect::from_min_max(pos2(full.left(), header.bottom()), pos2(full.right(), footer.top()));
             painter.line_segment([header.left_bottom(), header.right_bottom()], Stroke::new(1.0, LINE));
-            painter.rect_filled(footer, CornerRadius { nw: 0, ne: 0, sw: RADIUS, se: RADIUS }, BG_FOOTER);
+            painter.rect_filled(footer, CornerRadius { nw: 0, ne: 0, sw: WIN_RADIUS, se: WIN_RADIUS }, SUNK);
             painter.line_segment([footer.left_top(), footer.right_top()], Stroke::new(1.0, LINE));
 
             // let the window be dragged from the footer
@@ -1328,8 +1276,8 @@ impl App {
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
             if self.view != View::Root {
                 let (r, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
-                ui.painter().rect_filled(r, CornerRadius::same(6), if resp.hovered() { SELECT } else { Color32::from_rgb(44, 44, 48) });
-                ui.painter().text(r.center(), Align2::CENTER_CENTER, "←", FontId::proportional(15.0), FG);
+                ui.painter().rect_filled(r, CornerRadius::same(6), if resp.hovered() { SELECT } else { RAISED });
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, "←", FontId::proportional(15.0), TEXT);
                 if resp.clicked() {
                     self.back();
                     return;
@@ -1338,12 +1286,12 @@ impl App {
             }
             match self.view.clone() {
                 View::NoteEdit(_) | View::CreateSnippet | View::CreateQuicklink => {
-                    ui.label(egui::RichText::new(self.view.title()).size(16.0).color(FG));
+                    ui.label(egui::RichText::new(self.view.title()).size(16.0).color(TEXT));
                 }
                 View::QuicklinkArg(id) => {
                     let link = self.data.quicklinks.iter().find(|l| l.id == id).cloned();
                     if let Some(l) = link {
-                        ui.label(egui::RichText::new(&l.name).size(16.0).color(FG));
+                        ui.label(egui::RichText::new(&l.name).size(16.0).color(TEXT));
                         ui.add_space(6.0);
                         let hint = store::quicklink_argument(&l.link).unwrap_or_default();
                         let resp = ui.add(
@@ -1365,9 +1313,9 @@ impl App {
                         TextEdit::singleline(&mut self.query)
                             .id(Id::new("search"))
                             .frame(false)
-                            .hint_text(egui::RichText::new(self.view.hint()).color(FG40))
+                            .hint_text(egui::RichText::new(self.view.hint()).color(TEXT3))
                             .font(FontId::proportional(18.0))
-                            .text_color(FG)
+                            .text_color(TEXT)
                             .desired_width(ui.available_width() - if self.view == View::Root { 0.0 } else { 140.0 }),
                     );
                     if self.focus_search || (!resp.has_focus() && !self.actions_open) {
@@ -1379,7 +1327,7 @@ impl App {
                     }
                     if self.view != View::Root {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(egui::RichText::new(self.view.title()).size(13.0).color(FG40));
+                            ui.label(egui::RichText::new(self.view.title()).size(13.0).color(TEXT3));
                         });
                     }
                 }
@@ -1392,42 +1340,42 @@ impl App {
             let toast = self.toast.as_ref().filter(|t| t.2.elapsed() < Duration::from_millis(2600)).cloned();
             if let Some((msg, ok, _)) = toast {
                 let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                ui.painter().circle_filled(r.center(), 6.0, if ok { GREEN } else { RED });
-                ui.painter().text(r.center(), Align2::CENTER_CENTER, if ok { "✓" } else { "!" }, FontId::proportional(10.0), Color32::WHITE);
-                ui.label(egui::RichText::new(msg).size(13.0).color(FG60));
+                ui.painter().circle_filled(r.center(), 6.0, if ok { ACCENT } else { ERROR });
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, if ok { "✓" } else { "!" }, FontId::proportional(10.0), if ok { ON_ACCENT } else { ON_MODULE });
+                ui.label(egui::RichText::new(msg).size(13.0).color(TEXT2));
             } else {
                 let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
                 let p = ui.painter();
                 p.rect_filled(r, CornerRadius::same(5), ACCENT);
-                p.line_segment([r.left_bottom() + vec2(5.0, -5.0), r.right_top() + vec2(-5.0, 5.0)], Stroke::new(2.0, Color32::WHITE));
+                p.line_segment([r.left_bottom() + vec2(5.0, -5.0), r.right_top() + vec2(-5.0, 5.0)], Stroke::new(2.0, ON_ACCENT));
                 let label = match (&self.view, selected) {
                     (View::Root, _) => "Wispbar".to_string(),
                     (View::Emoji, Some(it)) => title_case(&it.title),
                     (v, _) => v.title().to_string(),
                 };
-                ui.label(egui::RichText::new(label).size(13.0).color(FG60));
+                ui.label(egui::RichText::new(label).size(13.0).color(TEXT2));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.view.is_form() {
                     if let View::NoteEdit(_) = self.view {
                         key_cap(ui, "esc");
-                        ui.label(egui::RichText::new("Done").size(13.0).color(FG));
+                        ui.label(egui::RichText::new("Done").size(13.0).color(TEXT));
                     } else {
                         key_cap(ui, "↵");
                         key_cap(ui, "⌘");
-                        ui.label(egui::RichText::new(format!("{}", self.view.title().replace("Create", "Save"))).size(13.0).color(FG));
+                        ui.label(egui::RichText::new(format!("{}", self.view.title().replace("Create", "Save"))).size(13.0).color(TEXT));
                     }
                     return;
                 }
                 if let Some(item) = selected {
                     key_cap(ui, "K");
                     key_cap(ui, "⌘");
-                    ui.label(egui::RichText::new("Actions").size(13.0).color(FG60));
+                    ui.label(egui::RichText::new("Actions").size(13.0).color(TEXT2));
                     let (r, _) = ui.allocate_exact_size(vec2(1.0, 16.0), Sense::hover());
                     ui.painter().rect_filled(r, CornerRadius::ZERO, LINE);
                     key_cap(ui, "↵");
                     let primary = App::actions_for(item).first().map(|a| a.0).unwrap_or("Open");
-                    ui.label(egui::RichText::new(primary).size(13.0).color(FG));
+                    ui.label(egui::RichText::new(primary).size(13.0).color(TEXT));
                 }
             });
         });
@@ -1457,7 +1405,7 @@ impl App {
                             View::Clipboard if self.data.clipboard.is_empty() => "Copy something to start your history".into(),
                             _ => "No Results".into(),
                         };
-                        ui.label(egui::RichText::new(msg).size(14.0).color(FG60));
+                        ui.label(egui::RichText::new(msg).size(14.0).color(TEXT2));
                     });
                 }
                 for s in sections {
@@ -1468,7 +1416,7 @@ impl App {
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
                             ui.add_space(8.0);
-                            ui.label(egui::RichText::new(&s.title).size(12.0).color(FG60));
+                            ui.label(egui::RichText::new(&s.title).size(12.0).color(TEXT2));
                         });
                         ui.add_space(2.0);
                     }
@@ -1483,7 +1431,7 @@ impl App {
                                 resp.scroll_to_me(None);
                             }
                         } else if resp.hovered() {
-                            ui.painter().rect_filled(r, CornerRadius::same(8), Color32::from_rgb(38, 38, 41));
+                            ui.painter().rect_filled(r, CornerRadius::same(8), RAISED);
                         }
                         if calc {
                             paint_calc(ui.painter(), r, it);
@@ -1527,39 +1475,39 @@ impl App {
         let acc_w = if it.accessory.is_empty() || compact && it.accessory.len() > 14 {
             0.0
         } else {
-            let g = p.layout_no_wrap(it.accessory.clone(), FontId::proportional(13.0), FG40);
+            let g = p.layout_no_wrap(it.accessory.clone(), FontId::proportional(13.0), TEXT3);
             let w = g.size().x;
-            p.galley(pos2(right_limit - w, r.center().y - g.size().y / 2.0), g, FG40);
+            p.galley(pos2(right_limit - w, r.center().y - g.size().y / 2.0), g, TEXT3);
             w + 16.0
         };
         let max_title = (right_limit - acc_w - x).max(40.0);
-        let title = p.layout(it.title.clone(), FontId::proportional(14.0), FG, f32::INFINITY);
+        let title = p.layout(it.title.clone(), FontId::proportional(14.0), TEXT, f32::INFINITY);
         let title = if title.size().x > max_title {
             let mut s = it.title.clone();
-            while s.chars().count() > 3 && p.layout_no_wrap(format!("{s}…"), FontId::proportional(14.0), FG).size().x > max_title {
+            while s.chars().count() > 3 && p.layout_no_wrap(format!("{s}…"), FontId::proportional(14.0), TEXT).size().x > max_title {
                 s.pop();
             }
-            p.layout_no_wrap(format!("{s}…"), FontId::proportional(14.0), FG)
+            p.layout_no_wrap(format!("{s}…"), FontId::proportional(14.0), TEXT)
         } else {
             title
         };
         let tw = title.size().x;
-        p.galley(pos2(x, r.center().y - title.size().y / 2.0), title, FG);
+        p.galley(pos2(x, r.center().y - title.size().y / 2.0), title, TEXT);
         x += tw + 10.0;
         if !it.subtitle.is_empty() && (!compact || matches!(it.act, Act::File(_))) {
             let room = right_limit - acc_w - x;
             if room > 40.0 {
                 let mut s = it.subtitle.clone();
                 let font = FontId::proportional(13.0);
-                while s.chars().count() > 3 && p.layout_no_wrap(s.clone(), font.clone(), FG60).size().x > room {
+                while s.chars().count() > 3 && p.layout_no_wrap(s.clone(), font.clone(), TEXT2).size().x > room {
                     s.pop();
                     if !s.ends_with('…') {
                         s.pop();
                         s.push('…');
                     }
                 }
-                let g = p.layout_no_wrap(s, font, FG60);
-                p.galley(pos2(x, r.center().y - g.size().y / 2.0), g, FG60);
+                let g = p.layout_no_wrap(s, font, TEXT2);
+                p.galley(pos2(x, r.center().y - g.size().y / 2.0), g, TEXT2);
             }
         }
     }
@@ -1567,9 +1515,9 @@ impl App {
     fn draw_detail(&mut self, ui: &mut egui::Ui, it: &Item) {
         let meta = |ui: &mut egui::Ui, k: &str, v: &str| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(k).size(13.0).color(FG60));
+                ui.label(egui::RichText::new(k).size(13.0).color(TEXT2));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(egui::RichText::new(v).size(13.0).color(FG));
+                    ui.label(egui::RichText::new(v).size(13.0).color(TEXT));
                 });
             });
             let r = ui.available_rect_before_wrap();
@@ -1586,7 +1534,7 @@ impl App {
                         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 120.0), Sense::hover());
                         ui.painter().rect_filled(r, CornerRadius::same(10), col);
                     }
-                    ui.label(egui::RichText::new(&c.text).family(FontFamily::Monospace).size(13.0).color(FG));
+                    ui.label(egui::RichText::new(&c.text).family(FontFamily::Monospace).size(13.0).color(TEXT));
                 });
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                     let copied = chrono::DateTime::from_timestamp(c.copied_at, 0)
@@ -1601,7 +1549,7 @@ impl App {
                         ClipKind::Text => "Text",
                     };
                     meta(ui, "Content type", kind_name);
-                    ui.label(egui::RichText::new("Information").size(12.0).color(FG60));
+                    ui.label(egui::RichText::new("Information").size(12.0).color(TEXT2));
                 });
             }
             Act::File(p) => {
@@ -1611,7 +1559,7 @@ impl App {
                     let (r, _) = ui.allocate_exact_size(vec2(72.0, 72.0), Sense::hover());
                     paint_icon(ui.painter(), r, &it.icon, &self.win_cmds);
                     ui.add_space(8.0);
-                    ui.label(egui::RichText::new(&it.title).size(15.0).color(FG));
+                    ui.label(egui::RichText::new(&it.title).size(15.0).color(TEXT));
                 });
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                     if let Some(m) = &md {
@@ -1625,18 +1573,18 @@ impl App {
                     }
                     meta(ui, "Kind", if md.as_ref().map(|m| m.is_dir()).unwrap_or(false) { "Folder" } else { "File" });
                     meta(ui, "Where", &system::home_relative(p.parent().unwrap_or(p)));
-                    ui.label(egui::RichText::new("Metadata").size(12.0).color(FG60));
+                    ui.label(egui::RichText::new("Metadata").size(12.0).color(TEXT2));
                 });
             }
             Act::Snippet(id) => {
                 let Some(s) = self.data.snippets.iter().find(|s| &s.id == id).cloned() else { return };
                 let (preview, _) = store::expand_snippet(&s.text, &self.data.clipboard, &self.data.snippets, 0);
-                ui.label(egui::RichText::new(preview).family(FontFamily::Monospace).size(13.0).color(FG));
+                ui.label(egui::RichText::new(preview).family(FontFamily::Monospace).size(13.0).color(TEXT));
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                     meta(ui, "Characters", &s.text.chars().count().to_string());
                     meta(ui, "Keyword", if s.keyword.is_empty() { "—" } else { &s.keyword });
                     meta(ui, "Name", &s.name);
-                    ui.label(egui::RichText::new("Information").size(12.0).color(FG60));
+                    ui.label(egui::RichText::new("Information").size(12.0).color(TEXT2));
                 });
             }
             Act::Note(id) => {
@@ -1660,7 +1608,7 @@ impl App {
                     let cat = list[start].2;
                     let end = list[start..].iter().position(|e| e.2 != cat).map(|p| start + p).unwrap_or(list.len());
                     ui.add_space(4.0);
-                    ui.label(egui::RichText::new(cat).size(12.0).color(FG60));
+                    ui.label(egui::RichText::new(cat).size(12.0).color(TEXT2));
                     for row in list[start..end].chunks(cols) {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
@@ -1669,14 +1617,14 @@ impl App {
                                 let rr = r.shrink(3.0);
                                 if i == self.sel {
                                     ui.painter().rect_filled(rr, CornerRadius::same(10), SELECT);
-                                    ui.painter().rect_stroke(rr, CornerRadius::same(10), Stroke::new(1.5, FG60), StrokeKind::Inside);
+                                    ui.painter().rect_stroke(rr, CornerRadius::same(10), Stroke::new(1.5, TEXT2), StrokeKind::Inside);
                                     if self.sel_moved {
                                         resp.scroll_to_me(None);
                                     }
                                 } else {
-                                    ui.painter().rect_filled(rr, CornerRadius::same(10), Color32::from_rgb(36, 36, 39));
+                                    ui.painter().rect_filled(rr, CornerRadius::same(10), RAISED);
                                 }
-                                ui.painter().text(rr.center(), Align2::CENTER_CENTER, *e, FontId::proportional(30.0), FG);
+                                ui.painter().text(rr.center(), Align2::CENTER_CENTER, *e, FontId::proportional(30.0), TEXT);
                                 if resp.clicked() {
                                     clicked = Some(i);
                                 }
@@ -1688,7 +1636,7 @@ impl App {
                 }
                 if list.is_empty() {
                     ui.add_space(70.0);
-                    ui.vertical_centered(|ui| ui.label(egui::RichText::new("No Emoji Found").size(14.0).color(FG60)));
+                    ui.vertical_centered(|ui| ui.label(egui::RichText::new("No Emoji Found").size(14.0).color(TEXT2)));
                 }
             });
         });
@@ -1711,7 +1659,7 @@ impl App {
                         .id(Id::new("note_body"))
                         .frame(false)
                         .font(FontId::proportional(15.0))
-                        .text_color(FG)
+                        .text_color(TEXT)
                         .hint_text("Start writing…")
                         .desired_width(f32::INFINITY)
                         .desired_rows(14),
@@ -1737,7 +1685,7 @@ impl App {
             let row = |ui: &mut egui::Ui, label: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
                 ui.horizontal_top(|ui| {
                     let (lr, _) = ui.allocate_exact_size(vec2(label_w, 24.0), Sense::hover());
-                    ui.painter().text(lr.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, label, FontId::proportional(13.0), FG60);
+                    ui.painter().text(lr.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, label, FontId::proportional(13.0), TEXT2);
                     add(ui);
                 });
                 ui.add_space(8.0);
@@ -1761,7 +1709,7 @@ impl App {
                     ui.label(
                         egui::RichText::new("Placeholders: {clipboard} {cursor} {date} {time} {datetime} {uuid} {snippet name=\"…\"}")
                             .size(12.0)
-                            .color(FG40),
+                            .color(TEXT3),
                     );
                 });
             } else {
@@ -1773,7 +1721,7 @@ impl App {
                     ui.label(
                         egui::RichText::new("Add {argument name=\"…\"} where typed text should go. Links, files and folders work.")
                             .size(12.0)
-                            .color(FG40),
+                            .color(TEXT3),
                     );
                 });
             }
@@ -1781,7 +1729,7 @@ impl App {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.add_space(label_w);
-                    ui.label(egui::RichText::new(&self.form.error).size(13.0).color(RED));
+                    ui.label(egui::RichText::new(&self.form.error).size(13.0).color(ERROR));
                 });
             }
         });
@@ -1796,18 +1744,18 @@ impl App {
         egui::Area::new(Id::new("actions")).fixed_pos(r.min).order(egui::Order::Foreground).show(ctx, |ui| {
             let p = ui.painter();
             p.rect_filled(r.expand(1.0), CornerRadius::same(12), LINE);
-            p.rect_filled(r, CornerRadius::same(11), Color32::from_rgb(36, 36, 39));
+            p.rect_filled(r, CornerRadius::same(11), RAISED);
             ui.scope_builder(UiBuilder::new().max_rect(r.shrink(6.0)), |ui| {
-                ui.label(egui::RichText::new(&item.title).size(12.0).color(FG60));
+                ui.label(egui::RichText::new(&item.title).size(12.0).color(TEXT2));
                 ui.add_space(2.0);
                 for (i, (label, key, id)) in acts.iter().enumerate() {
                     let (rr, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
                     if i == self.action_sel {
                         ui.painter().rect_filled(rr, CornerRadius::same(6), SELECT);
                     }
-                    let col = if *id == ActionId::Delete || *id == ActionId::ClearAll { RED } else { FG };
+                    let col = if *id == ActionId::Delete || *id == ActionId::ClearAll { ERROR } else { TEXT };
                     ui.painter().text(rr.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, *label, FontId::proportional(13.0), col);
-                    ui.painter().text(rr.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, *key, FontId::proportional(12.0), FG60);
+                    ui.painter().text(rr.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, *key, FontId::proportional(12.0), TEXT2);
                     if resp.clicked() {
                         run = Some(*id);
                     }
@@ -1827,7 +1775,7 @@ fn paint_calc(p: &egui::Painter, r: Rect, it: &Item) {
     let (l_label, r_label) = it.accessory.split_once('|').unwrap_or(("", ""));
     let fit = |s: &str, max: f32| -> (String, f32) {
         let mut size = 26.0;
-        while size > 13.0 && p.layout_no_wrap(s.into(), FontId::proportional(size), FG).size().x > max {
+        while size > 13.0 && p.layout_no_wrap(s.into(), FontId::proportional(size), TEXT).size().x > max {
             size -= 1.0;
         }
         (s.into(), size)
@@ -1835,18 +1783,18 @@ fn paint_calc(p: &egui::Painter, r: Rect, it: &Item) {
     for (i, (text, label)) in [(it.title.as_str(), l_label), (it.subtitle.as_str(), r_label)].iter().enumerate() {
         let cx = r.left() + half * (i as f32 + 0.5);
         let (t, size) = fit(text, half - 40.0);
-        p.text(pos2(cx, r.top() + 38.0), Align2::CENTER_CENTER, t, FontId::proportional(size), FG);
+        p.text(pos2(cx, r.top() + 38.0), Align2::CENTER_CENTER, t, FontId::proportional(size), TEXT);
         let mut lab: String = label.to_string();
         if lab.chars().count() > 44 {
             lab = lab.chars().take(42).collect::<String>() + "…";
         }
         let lr = Rect::from_center_size(pos2(cx, r.top() + 74.0), vec2((lab.len() as f32 * 6.5 + 18.0).min(half - 20.0), 20.0));
-        p.rect_filled(lr, CornerRadius::same(10), Color32::from_rgb(60, 60, 66));
-        p.text(lr.center(), Align2::CENTER_CENTER, lab, FontId::proportional(11.5), FG60);
+        p.rect_filled(lr, CornerRadius::same(10), KEY_FILL);
+        p.text(lr.center(), Align2::CENTER_CENTER, lab, FontId::proportional(11.5), TEXT2);
     }
     let c = r.center() - vec2(0.0, 10.0);
-    p.circle_filled(c, 13.0, Color32::from_rgb(60, 60, 66));
-    p.text(c, Align2::CENTER_CENTER, "→", FontId::proportional(14.0), FG);
+    p.circle_filled(c, 13.0, KEY_FILL);
+    p.text(c, Align2::CENTER_CENTER, "→", FontId::proportional(14.0), TEXT);
 }
 
 fn title_case(s: &str) -> String {
@@ -1879,19 +1827,19 @@ fn render_markdown(ui: &mut egui::Ui, body: &str) {
     for line in body.lines() {
         let t = line.trim_end();
         if let Some(h) = t.strip_prefix("# ") {
-            ui.label(egui::RichText::new(h).size(20.0).strong().color(FG));
+            ui.label(egui::RichText::new(h).size(20.0).strong().color(TEXT));
         } else if let Some(h) = t.strip_prefix("## ") {
-            ui.label(egui::RichText::new(h).size(17.0).strong().color(FG));
+            ui.label(egui::RichText::new(h).size(17.0).strong().color(TEXT));
         } else if let Some(x) = t.strip_prefix("- [x] ").or_else(|| t.strip_prefix("- [X] ")) {
-            ui.label(egui::RichText::new(format!("☑ {x}")).size(14.0).color(FG60).strikethrough());
+            ui.label(egui::RichText::new(format!("☑ {x}")).size(14.0).color(TEXT2).strikethrough());
         } else if let Some(x) = t.strip_prefix("- [ ] ") {
-            ui.label(egui::RichText::new(format!("☐ {x}")).size(14.0).color(FG));
+            ui.label(egui::RichText::new(format!("☐ {x}")).size(14.0).color(TEXT));
         } else if let Some(x) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
-            ui.label(egui::RichText::new(format!("•  {x}")).size(14.0).color(FG));
+            ui.label(egui::RichText::new(format!("•  {x}")).size(14.0).color(TEXT));
         } else if t.is_empty() {
             ui.add_space(6.0);
         } else {
-            ui.label(egui::RichText::new(t).size(14.0).color(FG));
+            ui.label(egui::RichText::new(t).size(14.0).color(TEXT));
         }
     }
 }
