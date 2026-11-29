@@ -718,6 +718,36 @@ impl App {
             return out;
         }
         let mut out = vec![];
+        // a snippet's keyword (like "!bye") brings it straight to the top, ready to paste
+        if !self.data.disabled.iter().any(|d| d == "cmd.snippets") {
+            let starts_word = q.chars().next().is_some_and(|c| !c.is_alphanumeric());
+            let mut by_kw: Vec<&store::Snippet> = self
+                .data
+                .snippets
+                .iter()
+                .filter(|s| {
+                    let kw = s.keyword.trim().to_lowercase();
+                    !kw.is_empty() && (kw == q || ((starts_word || q.chars().count() >= 2) && kw.starts_with(q)))
+                })
+                .collect();
+            by_kw.sort_by_key(|s| (s.keyword.trim().to_lowercase() != q, s.keyword.len()));
+            if !by_kw.is_empty() {
+                out.push(Section {
+                    title: "Snippets".into(),
+                    items: by_kw
+                        .into_iter()
+                        .map(|s| Item {
+                            id: format!("snippet.{}", s.id),
+                            title: s.name.clone(),
+                            subtitle: String::new(),
+                            accessory: s.keyword.clone(),
+                            icon: Icon::Row(RowIcon::Module(Module::Snippets)),
+                            act: Act::Snippet(s.id.clone()),
+                        })
+                        .collect(),
+                });
+            }
+        }
         if let Some(r) = calc::evaluate(q) {
             out.push(Section {
                 title: "Calculator".into(),
