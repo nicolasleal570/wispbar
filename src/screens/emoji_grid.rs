@@ -44,7 +44,15 @@ impl App {
                             } else if resp.hovered() {
                                 p.rect_filled(cell, CornerRadius::same(ROW_RADIUS), RAISED);
                             }
-                            p.text(cell.center(), Align2::CENTER_CENTER, *e, FontId::proportional(28.0), TEXT);
+                            match self.emoji_texture(e) {
+                                Some(t) => {
+                                    let r = Rect::from_center_size(cell.center(), vec2(32.0, 32.0));
+                                    p.image(t, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
+                                }
+                                None => {
+                                    p.text(cell.center(), Align2::CENTER_CENTER, *e, FontId::proportional(28.0), TEXT);
+                                }
+                            }
                             if resp.clicked() {
                                 clicked = Some((i, resp.double_clicked()));
                             }

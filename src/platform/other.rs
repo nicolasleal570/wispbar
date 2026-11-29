@@ -29,3 +29,14 @@ pub fn is_active() -> bool {
 pub fn watch_pasteboard(ctx: egui::Context) -> Receiver<String> {
     crate::system::watch_clipboard(ctx)
 }
+
+/// Emoji come from egui's own font here, so only those it can draw are listed.
+pub const NATIVE_EMOJI: bool = false;
+
+pub fn file_icon(_path: &std::path::Path, _px: u32) -> Option<Vec<u8>> {
+    None
+}
+
+pub fn emoji_image(_e: &str, _px: u32) -> Option<Vec<u8>> {
+    None
+}

@@ -267,6 +267,8 @@ pub enum RowIcon {
     Letter(String),
     Swatch(Color32),
     Layout([f32; 4]),
+    /// A real icon drawn by the system (apps, files), already uploaded as a texture.
+    Image(egui::TextureId),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -288,6 +290,9 @@ pub fn paint_row_icon(p: &Painter, rect: Rect, icon: &RowIcon, destructive: bool
         RowIcon::Letter(l) => letter_square(p, rect, l, MOD_NEUTRAL),
         RowIcon::Swatch(c) => {
             p.rect_filled(rect, CornerRadius::same(ICON_RADIUS), *c);
+        }
+        RowIcon::Image(t) => {
+            p.image(*t, rect.expand(1.0), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
         RowIcon::Layout(f) => layout_diagram(
             p,

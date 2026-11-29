@@ -296,6 +296,10 @@ struct App {
     was_focused: Option<bool>,
     /// The native window has been made a floating, all-spaces panel.
     configured: bool,
+    /// App and file icons and colour emoji drawn by the system, by key ("path:", "ext:", "emoji:").
+    images: std::cell::RefCell<std::collections::HashMap<String, Option<egui::TextureHandle>>>,
+    /// How many new images may still be drawn this frame; the rest arrive over the next frames.
+    image_budget: std::cell::Cell<u32>,
 }
 
 impl App {
@@ -346,6 +350,8 @@ impl App {
             hidden_at: None,
             was_focused: None,
             configured: false,
+            images: Default::default(),
+            image_budget: std::cell::Cell::new(0),
         }
     }
 
@@ -764,7 +770,9 @@ impl App {
         if self.dirty {
             self.save();
         }
-        if terminal && !matches!(self.view, View::QuicklinkArg(_) | View::NoteEdit(_)) {
+        if terminal && !matches!(self.view, View::QuicklinkArg(_) | View::NoteEdit(_)) && self.can_hide() {
+            // the job is done: next time the line opens empty, at the top
+            self.reset_to_root();
             self.hide_window();
         }
     }
@@ -976,6 +984,7 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.frame += 1;
+        self.image_budget.set(24);
         self.receive(ctx);
         if self.shot.is_none() {
             if !self.configured {
@@ -1089,6 +1098,48 @@ impl App {
         }
     }
 
+    /// A system-drawn image (icon, emoji) as a texture, `pt` points square. Drawn once and cached;
+    /// at most a couple of dozen new ones per frame so opening a long list never stalls.
+    fn system_image(&self, key: String, pt: f32, draw: impl FnOnce(u32) -> Option<Vec<u8>>) -> Option<egui::TextureId> {
+        if let Some(t) = self.images.borrow().get(&key) {
+            return t.as_ref().map(|t| t.id());
+        }
+        if self.image_budget.get() == 0 {
+            self.ctx.request_repaint();
+            return None;
+        }
+        self.image_budget.set(self.image_budget.get() - 1);
+        let px = (pt * self.ctx.pixels_per_point()).ceil().max(1.0) as u32;
+        let tex = draw(px).map(|rgba| {
+            let img = egui::ColorImage::from_rgba_premultiplied([px as usize, px as usize], &rgba);
+            self.ctx.load_texture(key.clone(), img, egui::TextureOptions::LINEAR)
+        });
+        let id = tex.as_ref().map(|t| t.id());
+        self.images.borrow_mut().insert(key, tex);
+        id
+    }
+
+    /// The Finder icon for an app, folder or file. Documents share one icon per extension.
+    fn file_icon(&self, path: &std::path::Path) -> Option<egui::TextureId> {
+        let is_bundle = path.extension().is_some_and(|e| e == "app");
+        let key = if is_bundle {
+            format!("path:{}", path.display())
+        } else if path.is_dir() {
+            "dir".to_string()
+        } else {
+            format!("ext:{}", path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default())
+        };
+        self.system_image(key, ICON, |px| platform::file_icon(path, px))
+    }
+
+    /// A colour emoji drawn by the system, if this platform can.
+    fn emoji_texture(&self, e: &str) -> Option<egui::TextureId> {
+        if !platform::NATIVE_EMOJI {
+            return None;
+        }
+        self.system_image(format!("emoji:{e}"), 32.0, |px| platform::emoji_image(e, px))
+    }
+
     /// Hotkeys are registered, so hiding is safe: ⌘Space brings the launcher back.
     fn can_hide(&self) -> bool {
         self.shot.is_none() && self.hotkeys.is_some()
@@ -1149,7 +1200,11 @@ impl App {
     fn emoji_list(&mut self, ctx: &egui::Context) -> Vec<(&'static str, &'static str, &'static str)> {
         if self.drawable_emoji.is_empty() {
             let font = FontId::proportional(30.0);
-            self.drawable_emoji = ctx.fonts(|f| emoji::EMOJI.iter().copied().filter(|e| f.has_glyphs(&font, e.0)).collect());
+            self.drawable_emoji = if platform::NATIVE_EMOJI {
+                emoji::EMOJI.to_vec()
+            } else {
+                ctx.fonts(|f| emoji::EMOJI.iter().copied().filter(|e| f.has_glyphs(&font, e.0)).collect())
+            };
         }
         let q = self.query.trim().to_lowercase();
         let mut list: Vec<(&'static str, &'static str, &'static str)> = self

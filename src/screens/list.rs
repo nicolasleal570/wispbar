@@ -246,10 +246,11 @@ impl App {
 
     /// Icon, text and right-hand details of a row.
     pub(crate) fn row_parts(&self, it: &Item) -> (RowIcon, String, Option<String>, String, bool) {
-        let icon = match &it.icon {
-            Icon::Row(r) => r.clone(),
-            Icon::App(name) => RowIcon::Letter(name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default()),
-            Icon::Win(i) => self.win_cmds.get(*i).map(|c| RowIcon::Layout(win_frac(c))).unwrap_or(RowIcon::Module(Module::Windows)),
+        let icon = match (&it.icon, &it.act) {
+            (_, Act::App(path)) | (_, Act::File(path)) if self.file_icon(path).is_some() => RowIcon::Image(self.file_icon(path).unwrap()),
+            (Icon::Row(r), _) => r.clone(),
+            (Icon::App(name), _) => RowIcon::Letter(name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default()),
+            (Icon::Win(i), _) => self.win_cmds.get(*i).map(|c| RowIcon::Layout(win_frac(c))).unwrap_or(RowIcon::Module(Module::Windows)),
         };
         let (subtitle, alias, accessory, mono) = match &it.act {
             Act::Clip(i) => {
