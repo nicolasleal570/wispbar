@@ -22,6 +22,7 @@ pub fn set_panel_open(_open: bool) {}
 pub fn set_upper_third(_upper: bool) {}
 pub fn set_floating(_floating: bool) {}
 pub fn center_window() {}
+pub fn set_panel_chrome(_panel: bool) {}
 pub fn accessibility_allowed() -> bool {
     false
 }

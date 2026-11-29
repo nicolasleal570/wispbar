@@ -191,6 +191,28 @@ pub fn set_floating(floating: bool) {
     }
 }
 
+/// Settings and onboarding get a solid, dark window with the title bar in the same colour;
+/// the launcher goes back to a clear window that draws its own rounded corners.
+pub fn set_panel_chrome(panel: bool) {
+    use objc2_app_kit::{NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSColor};
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some(w) = NSApplication::sharedApplication(mtm).windows().firstObject() else { return };
+    if panel {
+        // theme BG #101113
+        let bg = NSColor::colorWithSRGBRed_green_blue_alpha(16.0 / 255.0, 17.0 / 255.0, 19.0 / 255.0, 1.0);
+        w.setBackgroundColor(Some(&bg));
+        w.setOpaque(true);
+        w.setTitlebarAppearsTransparent(true);
+        // SAFETY: a constant AppKit string, valid for the life of the process.
+        let dark = NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua });
+        w.setAppearance(dark.as_deref());
+    } else {
+        w.setTitlebarAppearsTransparent(false);
+        w.setOpaque(false);
+        w.setBackgroundColor(Some(&NSColor::clearColor()));
+    }
+}
+
 /// Centres the window on its screen (Settings, onboarding).
 pub fn center_window() {
     if let Some(mtm) = MainThreadMarker::new() {

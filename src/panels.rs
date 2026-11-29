@@ -27,6 +27,7 @@ impl App {
         };
         platform::set_panel_open(true);
         platform::set_floating(false);
+        platform::set_panel_chrome(true);
         let ctx = self.ctx.clone();
         ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.into()));
@@ -51,6 +52,7 @@ impl App {
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(WIN_W, WIN_H)));
         platform::set_panel_open(false);
         platform::set_floating(true);
+        platform::set_panel_chrome(false);
         self.last_h = WIN_H;
         self.reset_to_root();
         if show {
@@ -179,6 +181,8 @@ impl App {
         if self.center_in > 0 {
             self.center_in -= 1;
             if self.center_in == 0 {
+                // again once the title bar exists: changing the window style can reset it
+                platform::set_panel_chrome(true);
                 platform::center_window();
             }
             ctx.request_repaint();

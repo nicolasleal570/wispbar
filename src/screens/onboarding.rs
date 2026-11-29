@@ -177,7 +177,7 @@ impl App {
         p.text(pos2(c, r.top() + 194.0), Align2::CENTER_CENTER, "one line away.", font(36.0, Weight::Semibold), TEXT);
         p.text(pos2(c, r.top() + 240.0), Align2::CENTER_CENTER, "Open apps, find files, do the math, paste from your history and move windows —", font(15.0, Weight::Regular), TEXT2);
         p.text(pos2(c, r.top() + 262.0), Align2::CENTER_CENTER, "without leaving the keyboard.", font(15.0, Weight::Regular), TEXT2);
-        let demo = Rect::from_center_size(pos2(c, r.top() + 350.0), vec2(560.0, 104.0));
+        let demo = Rect::from_min_size(pos2(c - 280.0, r.top() + 300.0), vec2(560.0, 52.0 + 64.0));
         p.rect_filled(demo, CornerRadius::same(11), SUNK);
         p.rect_stroke(demo, CornerRadius::same(11), Stroke::new(1.0, LINE), StrokeKind::Inside);
         let top = Rect::from_min_size(demo.min, vec2(demo.width(), 52.0));
@@ -186,8 +186,19 @@ impl App {
         let gw = g.size().x;
         p.galley(pos2(top.left() + 16.0, top.center().y - g.size().y / 2.0), g, TEXT);
         p.rect_filled(Rect::from_center_size(pos2(top.left() + 18.0 + gw, top.center().y), vec2(2.0, 19.0)), CornerRadius::same(1), ACCENT);
-        let row = Rect::from_min_max(pos2(demo.left(), top.bottom()), demo.max);
-        paint_ledger_line(p, row.shrink2(vec2(6.0, 4.0)), "1440 px", "90 rem", "", "");
+        // the answer row, like the calculator's ledger line without its captions
+        let row = Rect::from_min_max(pos2(demo.left(), top.bottom()), demo.max).shrink(6.0);
+        p.rect_filled(row, CornerRadius::same(8), SELECT);
+        let cy = row.center().y;
+        let gi = p.layout_no_wrap("1440 px".into(), mono(22.0), TEXT);
+        let wi = gi.size().x;
+        p.galley(pos2(row.left() + 16.0, cy - gi.size().y / 2.0), gi, TEXT);
+        let key_x = row.right() - 16.0 - key_width(p, "↵");
+        paint_key(p, pos2(key_x, cy), "↵", KeyTone::Accent);
+        let ga = p.layout_no_wrap("90 rem".into(), mono(22.0), ACCENT);
+        let ax = key_x - 12.0 - ga.size().x;
+        p.galley(pos2(ax, cy - ga.size().y / 2.0), ga, ACCENT);
+        leader(p, row.left() + 16.0 + wi + 12.0, ax - 12.0, cy + 2.0, LEADER);
     }
 
     fn ob_hotkey(&mut self, ui: &mut Ui) {
