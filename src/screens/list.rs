@@ -14,7 +14,8 @@ const MAX_LINES: usize = 8;
 
 /// What an expanded entry shows.
 enum Expansion {
-    Clip { lines: Vec<String>, color: Option<(Color32, String)>, meta: String },
+    /// (line number for the first visual row of a source line, text)
+    Clip { lines: Vec<(Option<usize>, String)>, color: Option<(Color32, String)>, meta: String },
     File { meta: String, path: String },
     Snippet { lines: Vec<String>, meta: String },
     Note { lines: Vec<String>, meta: String },
@@ -31,6 +32,87 @@ fn first_lines(text: &str) -> Vec<String> {
         v.push(String::new());
     }
     v
+}
+
+/// Clipboard text broken into rows that fit the expansion; long lines wrap instead of being cut.
+fn wrap_clip(ctx: &egui::Context, text: &str, numbered: bool) -> Vec<(Option<usize>, String)> {
+    let width = WIN_W - 46.0 - ROW_INSET - 2.0 * EXP_PAD - if numbered { 26.0 } else { 0.0 } - 2.0;
+    let mut out = vec![];
+    for (n, l) in text.lines().enumerate() {
+        let l = l.replace('\t', "    ");
+        if l.is_empty() {
+            out.push((Some(n + 1), String::new()));
+            continue;
+        }
+        // let the font decide where each visual row ends
+        let mut job = LayoutJob::simple(l.clone(), mono(12.5), TEXT, width);
+        job.wrap.break_anywhere = true;
+        let g = ctx.fonts(|f| f.layout_job(job));
+        for (k, row) in g.rows.iter().enumerate() {
+            let t: String = row.glyphs.iter().map(|gl| gl.chr).collect();
+            if !t.is_empty() || k == 0 {
+                out.push((if k == 0 { Some(n + 1) } else { None }, t));
+            }
+        }
+        if out.len() >= MAX_LINES {
+            break;
+        }
+    }
+    let more = out.len() > MAX_LINES || text.lines().count() > out.iter().filter(|l| l.0.is_some()).count();
+    out.truncate(MAX_LINES);
+    while out.last().is_some_and(|l| l.1.trim().is_empty()) && out.len() > 1 {
+        out.pop();
+    }
+    if more {
+        if let Some(last) = out.last_mut() {
+            last.1.push_str(" …");
+        }
+    }
+    if out.is_empty() {
+        out.push((Some(1), String::new()));
+    }
+    out
+}
+
+/// A plain-words name for a file's type.
+fn kind_name(p: &std::path::Path, is_dir: bool) -> String {
+    if is_dir {
+        return "Folder".into();
+    }
+    let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "png" => "PNG image",
+        "jpg" | "jpeg" => "JPEG image",
+        "gif" => "GIF image",
+        "webp" => "WebP image",
+        "heic" => "HEIC image",
+        "svg" => "SVG image",
+        "pdf" => "PDF document",
+        "md" | "markdown" => "Markdown",
+        "txt" => "Plain text",
+        "rs" => "Rust source",
+        "swift" => "Swift source",
+        "js" | "mjs" => "JavaScript",
+        "ts" | "tsx" => "TypeScript",
+        "json" => "JSON",
+        "toml" => "TOML",
+        "yaml" | "yml" => "YAML",
+        "html" => "HTML",
+        "css" => "CSS",
+        "py" => "Python",
+        "go" => "Go source",
+        "zip" => "ZIP archive",
+        "dmg" => "Disk image",
+        "mp4" | "mov" => "Video",
+        "mp3" | "wav" | "m4a" => "Audio",
+        "fig" => "Figma file",
+        "docx" | "doc" => "Word document",
+        "xlsx" | "xls" => "Excel workbook",
+        "pptx" | "ppt" => "PowerPoint deck",
+        "" => "File",
+        _ => return format!("{} file", ext.to_uppercase()),
+    }
+    .into()
 }
 
 /// Target rectangle of a window command as fractions of the screen, using the real layout maths.
@@ -78,12 +160,15 @@ impl App {
                 }
                 meta.push(format!("{} characters", crate::calc::fmt_num(c.text.chars().count() as f64)));
                 meta.push(format!("Copied {}", relative_time(c.copied_at).to_lowercase()));
-                let lines = if color.is_some() { vec![] } else { first_lines(&c.text) };
+                let lines = if color.is_some() { vec![] } else { wrap_clip(&self.ctx, &c.text, lines_total > 1) };
                 Expansion::Clip { lines, color, meta: meta.join(" · ") }
             }
             Act::File(p) => {
                 let md = std::fs::metadata(p).ok();
-                let mut meta = vec![if md.as_ref().is_some_and(|m| m.is_dir()) { "Folder".to_string() } else { "File".to_string() }];
+                let mut meta = vec![kind_name(p, md.as_ref().is_some_and(|m| m.is_dir()))];
+                if let Ok((w, h)) = image::image_dimensions(p) {
+                    meta.push(format!("{w} × {h}"));
+                }
                 if let Some(m) = &md {
                     if m.is_file() {
                         meta.push(human_size(m.len()));
@@ -270,12 +355,14 @@ impl App {
                     p.text(pos2(sw.right() + 10.0, sw.center().y), Align2::LEFT_CENTER, hex, mono(13.0), TEXT);
                     y += 32.0;
                 }
-                let numbered = lines.len() > 1;
-                for (i, l) in lines.iter().enumerate() {
+                let numbered = lines.iter().filter(|l| l.0.is_some()).count() > 1;
+                for (n, l) in lines.iter() {
                     let cy = y + 10.0;
                     let mut lx = x;
                     if numbered {
-                        p.text(pos2(lx + 14.0, cy), Align2::RIGHT_CENTER, (i + 1).to_string(), mono(12.0), DECOR);
+                        if let Some(n) = n {
+                            p.text(pos2(lx + 14.0, cy), Align2::RIGHT_CENTER, n.to_string(), mono(12.0), DECOR);
+                        }
                         lx += 26.0;
                     }
                     let g = line(p, l, mono(12.5), TEXT, x + width - lx);

@@ -5,6 +5,7 @@ mod actions;
 mod emoji_grid;
 mod forms;
 mod list;
+mod quicklink;
 
 use crate::ui::components::*;
 use crate::ui::theme::*;
@@ -27,6 +28,7 @@ pub(crate) fn item_module(it: &Item) -> Module {
         Act::Quicklink(..) => Module::Quicklinks,
         Act::Win(_) => Module::Windows,
         Act::Calc(_) => Module::Calc,
+        Act::Suggest(_) => Module::Files,
         Act::Go(v) => view_module(v).unwrap_or(Module::Files),
         Act::App(_) | Act::File(_) => Module::Files,
     }
@@ -93,6 +95,7 @@ impl App {
             View::Emoji => 374.0,
             View::NoteEdit(_) => 460.0,
             View::CreateSnippet | View::CreateQuicklink => self.form_height(),
+            View::QuicklinkArg(_) => self.quicklink_arg_height(),
             _ if self.actions_open => selected.map(|it| self.actions_height(it)).unwrap_or(200.0),
             _ => self.list_height(sections),
         };
@@ -134,6 +137,7 @@ impl App {
                 View::Emoji => self.draw_emoji(ui, body, emoji_list),
                 View::NoteEdit(id) => self.draw_note_editor(ui, body, &id),
                 View::CreateSnippet | View::CreateQuicklink => self.draw_form(ui, body),
+                View::QuicklinkArg(id) => self.draw_quicklink_arg(ui, body, &id),
                 _ if self.actions_open => {
                     if let Some(it) = selected {
                         self.draw_actions(ui, body, it);
@@ -257,9 +261,10 @@ impl App {
                             hints.push((a.0.to_string(), vec!["⌘", "↵"]));
                         }
                     }
-                    hints.push(("Actions".into(), vec!["⌘", "K"]));
-                    if self.view == View::Root && matches!(it.act, Act::Go(_)) {
-                        hints.push(("Scope".into(), vec!["⇥"]));
+                    if matches!(it.act, Act::Suggest(_)) {
+                        hints.push(("Use it".into(), vec!["⇥"]));
+                    } else {
+                        hints.push(("Actions".into(), vec!["⌘", "K"]));
                     }
                 }
             }

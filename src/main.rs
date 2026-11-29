@@ -1,5 +1,6 @@
 mod calc;
 mod screens;
+mod search;
 mod emoji;
 mod store;
 mod system;
@@ -146,6 +147,8 @@ enum Act {
     Note(String),
     Snippet(String),
     CreateNote,
+    /// "Did you mean …?": replaces the query with the suggestion.
+    Suggest(String),
 }
 
 #[derive(Clone)]
@@ -283,6 +286,8 @@ struct App {
     action_query: String,
     /// Window height last sent to the OS; the window follows its content.
     last_h: f32,
+    /// Kept for measuring text outside a frame (wrapping clipboard entries).
+    ctx: egui::Context,
 }
 
 impl App {
@@ -322,6 +327,7 @@ impl App {
             expanded: false,
             action_query: String::new(),
             last_h: WIN_H,
+            ctx: cc.egui_ctx.clone(),
         }
     }
 
@@ -405,8 +411,9 @@ impl App {
                     let hits = self.files.search(&q, 60);
                     self.file_cache = (q.clone(), hits, self.files.count());
                 }
-                let items = self.file_cache.1.iter().map(|(n, p, d)| file_item(n, p, *d)).collect();
-                vec![Section { title: if q.is_empty() { String::new() } else { "Files".into() }, items }]
+                let items: Vec<Item> = self.file_cache.1.iter().map(|(n, p, d)| file_item(n, p, *d)).collect();
+                let title = if q.is_empty() { String::new() } else { format!("Files · {}", items.len()) };
+                vec![Section { title, items }]
             }
             View::Clipboard => {
                 let items = self
@@ -576,6 +583,24 @@ impl App {
         });
         let mut results: Vec<Item> = ql;
         results.extend(hits.into_iter().take(40).map(|x| x.2));
+        if results.is_empty() && q.chars().count() >= 4 {
+            let mut words: Vec<String> = self.all_root_items().iter().map(|i| i.title.to_lowercase()).collect();
+            words.extend(self.data.notes.iter().map(|n| n.title().to_lowercase()));
+            words.extend(self.data.snippets.iter().map(|s| s.name.to_lowercase()));
+            if let Some(s) = search::did_you_mean(q, &words) {
+                out.push(Section {
+                    title: format!("No matches for “{q}”"),
+                    items: vec![Item {
+                        id: String::new(),
+                        title: format!("Did you mean “{s}”?"),
+                        subtitle: String::new(),
+                        accessory: String::new(),
+                        icon: Icon::Row(RowIcon::Bare("search")),
+                        act: Act::Suggest(s),
+                    }],
+                });
+            }
+        }
         out.push(Section { title: "Results".into(), items: results });
         if q.len() >= 2 {
             if self.file_cache.0 != q || self.file_cache.2 != self.files.count() {
@@ -626,6 +651,10 @@ impl App {
                 self.toast(format!("Opened {}", item.title), true);
             }
             (Act::Calc(v), _) => self.copy_and_close(&v, "answer"),
+            (Act::Suggest(s), _) => {
+                self.query = s;
+                self.sel = 0;
+            }
             (Act::Win(i), _) => self.run_window(i),
             (Act::Quicklink(id, arg), ActionId::Delete) => {
                 let _ = arg;
@@ -636,7 +665,11 @@ impl App {
             (Act::Quicklink(id, arg), how) => {
                 let Some(l) = self.data.quicklinks.iter().find(|l| l.id == id).cloned() else { return };
                 if how == ActionId::Secondary {
-                    self.copy_and_close(&l.link, "link");
+                    let url = match &arg {
+                        Some(a) if !a.is_empty() => store::fill_quicklink(&l.link, a),
+                        _ => l.link.clone(),
+                    };
+                    self.copy_and_close(&url, "link");
                     return;
                 }
                 let needs = store::quicklink_argument(&l.link);
@@ -738,6 +771,7 @@ impl App {
             Act::Go(_) | Act::CreateNote => vec![("Open Command", "↵", Primary)],
             Act::Win(_) => vec![("Run Command", "↵", Primary)],
             Act::Calc(_) => vec![("Copy Answer", "↵", Primary)],
+            Act::Suggest(_) => vec![("Use Suggestion", "↵", Primary)],
             Act::Quicklink(..) => vec![("Open Quicklink", "↵", Primary), ("Copy Link", "⌘↵", Secondary), ("Delete Quicklink", "⌃X", Delete)],
             Act::Clip(_) => vec![
                 ("Paste to Active App", "↵", Primary),
@@ -876,7 +910,11 @@ fn clip_kind(t: &str) -> ClipKind {
 }
 
 fn clip_item(i: usize, text: &str) -> Item {
-    let first: String = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(70).collect();
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let mut first: String = line.chars().take(120).collect();
+    if line.chars().count() > 120 {
+        first.push('…');
+    }
     let icon = match clip_kind(text) {
         ClipKind::Link => Icon::Row(RowIcon::Neutral("link")),
         ClipKind::Color(c) => Icon::Row(RowIcon::Swatch(c)),
@@ -1089,12 +1127,15 @@ impl App {
             let by_alias = core_commands().into_iter().find(|c| default_alias(&c.id) == Some(q.as_str()) && matches!(c.act, Act::Go(_)));
             let target = match (selected.map(|s| &s.act), by_alias) {
                 (_, Some(c)) => Some(c),
-                (Some(Act::Go(_)), None) => selected.cloned(),
+                (Some(Act::Go(_)), None) | (Some(Act::Suggest(_)), None) => selected.cloned(),
                 _ => None,
             };
             if let Some(it) = target {
+                let suggestion = matches!(it.act, Act::Suggest(_));
                 self.run(&it, ActionId::Primary);
-                self.query.clear();
+                if !suggestion {
+                    self.query.clear();
+                }
             }
             return;
         }

@@ -45,10 +45,19 @@ pub struct FileEntry {
     pub lower: String,
     pub path: PathBuf,
     pub is_dir: bool,
+    /// 0 = Desktop, Documents or Downloads; 1 = Applications; 2 = anywhere else in the home folder.
+    pub place: u8,
+    pub depth: u8,
 }
 
 /// Folder names never walked into (file-search ignore defaults, plus all of ~/Library).
-const SKIP_DIRS: &[&str] = &["node_modules", "tmp", "temp", "Cache", "Caches", "cache", "caches", "Library"];
+const SKIP_DIRS: &[&str] = &[
+    "node_modules", "tmp", "temp", "Cache", "Caches", "cache", "caches", "Library",
+    // build output and package caches: thousands of names nobody searches for
+    "target", "vendor", "Pods", "DerivedData", "__pycache__", "site-packages", "bower_components",
+];
+/// Folders under home skipped by path (relative to home).
+const SKIP_HOME_PATHS: &[&str] = &["go/pkg", "go/bin", "miniconda3", "anaconda3", "opt/homebrew"];
 const MAX_FILES: usize = 400_000;
 const MAX_DEPTH: usize = 12;
 
@@ -64,8 +73,11 @@ impl FileIndex {
         let me = idx.clone();
         std::thread::spawn(move || {
             let mut roots: Vec<PathBuf> = vec![];
-            if let Some(h) = dirs::home_dir() {
-                roots.push(h);
+            let home = dirs::home_dir().unwrap_or_default();
+            let favourites: Vec<PathBuf> = ["Desktop", "Documents", "Downloads"].iter().map(|d| home.join(d)).collect();
+            let skip_paths: Vec<PathBuf> = SKIP_HOME_PATHS.iter().map(|d| home.join(d)).collect();
+            if !home.as_os_str().is_empty() {
+                roots.push(home.clone());
             }
             roots.push("/Applications".into());
             let mut batch = vec![];
@@ -85,10 +97,17 @@ impl FileIndex {
                     let is_dir = ft.is_dir();
                     let path = e.path();
                     let package = is_dir && (name.ends_with(".app") || name.ends_with(".bundle") || name.ends_with(".photoslibrary"));
-                    if is_dir && !package && depth < MAX_DEPTH && !SKIP_DIRS.contains(&name.as_str()) {
+                    if is_dir && !package && depth < MAX_DEPTH && !SKIP_DIRS.contains(&name.as_str()) && !skip_paths.contains(&path) {
                         stack.push((path.clone(), depth + 1));
                     }
-                    batch.push(FileEntry { lower: name.to_lowercase(), name, path, is_dir });
+                    let place = if favourites.iter().any(|f| path.starts_with(f)) {
+                        0
+                    } else if path.starts_with("/Applications") {
+                        1
+                    } else {
+                        2
+                    };
+                    batch.push(FileEntry { lower: name.to_lowercase(), name, path, is_dir, place, depth: depth.min(255) as u8 });
                     count += 1;
                 }
                 if batch.len() > 5000 {
@@ -127,7 +146,10 @@ impl FileIndex {
                 Some((tier, e.name.len(), e))
             })
             .collect();
-        hits.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+        // match quality, then the folders people keep their files in, then shallower paths
+        hits.sort_by(|a, b| {
+            a.0.cmp(&b.0).then(a.2.place.cmp(&b.2.place)).then(a.2.depth.cmp(&b.2.depth)).then(a.1.cmp(&b.1))
+        });
         hits.into_iter().take(limit).map(|(_, _, e)| (e.name.clone(), e.path.clone(), e.is_dir)).collect()
     }
 
