@@ -1,4 +1,5 @@
 mod calc;
+mod platform;
 mod screens;
 mod search;
 mod emoji;
@@ -288,6 +289,13 @@ struct App {
     last_h: f32,
     /// Kept for measuring text outside a frame (wrapping clipboard entries).
     ctx: egui::Context,
+    /// System-wide hotkeys; while registered, Wispbar hides instead of quitting.
+    hotkeys: Option<platform::Hotkeys>,
+    signals: Receiver<platform::Signal>,
+    hidden_at: Option<Instant>,
+    was_focused: Option<bool>,
+    /// The native window has been made a floating, all-spaces panel.
+    configured: bool,
 }
 
 impl App {
@@ -296,7 +304,12 @@ impl App {
         theme::apply_visuals(&cc.egui_ctx);
 
         let (tx, rx) = channel();
-        let clip_rx = if shot.is_none() { Some(system::watch_clipboard(cc.egui_ctx.clone())) } else { None };
+        let clip_rx = if shot.is_none() { Some(platform::watch_pasteboard(cc.egui_ctx.clone())) } else { None };
+        let (signal_tx, signals) = channel();
+        let hotkeys = if shot.is_none() { platform::Hotkeys::start(cc.egui_ctx.clone(), signal_tx) } else { None };
+        if let Some(h) = &hotkeys {
+            eprintln!("{}", h.report);
+        }
         App {
             data: Data::load(),
             view: View::Root,
@@ -328,6 +341,11 @@ impl App {
             action_query: String::new(),
             last_h: WIN_H,
             ctx: cc.egui_ctx.clone(),
+            hotkeys,
+            signals,
+            hidden_at: None,
+            was_focused: None,
+            configured: false,
         }
     }
 
@@ -626,6 +644,13 @@ impl App {
 
     fn run(&mut self, item: &Item, how: ActionId) {
         let act = item.act.clone();
+        // actions that finish the job hand the keyboard back to the app behind
+        let terminal = match (&act, how) {
+            (Act::Go(_) | Act::CreateNote | Act::Suggest(_), _) => false,
+            (_, ActionId::Delete | ActionId::ClearAll) => false,
+            (Act::Note(_), ActionId::Primary) => false,
+            _ => true,
+        };
         if !item.id.is_empty() && how != ActionId::Delete && how != ActionId::ClearAll {
             self.data.visit(&item.id);
             self.dirty = true;
@@ -738,6 +763,9 @@ impl App {
         }
         if self.dirty {
             self.save();
+        }
+        if terminal && !matches!(self.view, View::QuicklinkArg(_) | View::NoteEdit(_)) {
+            self.hide_window();
         }
     }
 
@@ -949,6 +977,17 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.frame += 1;
         self.receive(ctx);
+        if self.shot.is_none() {
+            if !self.configured {
+                self.configured = platform::configure_window();
+            }
+            // clicking another app hides the launcher, like Spotlight
+            let focused = ctx.input(|i| i.viewport().focused);
+            if self.was_focused == Some(true) && focused == Some(false) {
+                self.hide_window();
+            }
+            self.was_focused = focused;
+        }
         if self.shot.is_some() {
             self.screenshot_step(ctx);
         }
@@ -1013,8 +1052,68 @@ impl App {
             }
         }
         while let Ok(Msg::Toast(m, ok)) = self.rx.try_recv() {
+            // an error from a background job (window move, paste) brings the launcher back to say so
+            if !ok && self.can_hide() && !platform::is_active() {
+                platform::show();
+                self.hidden_at = None;
+            }
             self.toast(m, ok);
         }
+        while let Ok(sig) = self.signals.try_recv() {
+            match sig {
+                platform::Signal::Hidden => {
+                    self.hidden_at = Some(Instant::now());
+                    self.was_focused = None;
+                }
+                platform::Signal::Shown => {
+                    // back after a while: start fresh at the top
+                    if self.hidden_at.is_some_and(|t| t.elapsed() > Duration::from_secs(90)) {
+                        self.reset_to_root();
+                    }
+                    self.hidden_at = None;
+                    self.focus_search = true;
+                }
+                platform::Signal::Open(module) => {
+                    self.reset_to_root();
+                    let v = match module {
+                        "clipboard" => Some(View::Clipboard),
+                        "emoji" => Some(View::Emoji),
+                        _ => None,
+                    };
+                    if let Some(v) = v {
+                        self.go(v);
+                    }
+                    self.hidden_at = None;
+                }
+            }
+        }
+    }
+
+    /// Hotkeys are registered, so hiding is safe: ⌘Space brings the launcher back.
+    fn can_hide(&self) -> bool {
+        self.shot.is_none() && self.hotkeys.is_some()
+    }
+
+    fn hide_window(&mut self) {
+        if !self.can_hide() {
+            return;
+        }
+        platform::hide();
+        self.hidden_at = Some(Instant::now());
+        self.actions_open = false;
+        self.action_query.clear();
+        self.was_focused = None;
+    }
+
+    fn reset_to_root(&mut self) {
+        self.view = View::Root;
+        self.stack.clear();
+        self.query.clear();
+        self.sel = 0;
+        self.actions_open = false;
+        self.action_query.clear();
+        self.expanded = false;
+        self.focus_search = true;
     }
 
     fn screenshot_step(&mut self, ctx: &egui::Context) {
@@ -1069,8 +1168,16 @@ impl App {
 
     fn keys(&mut self, ctx: &egui::Context, count: usize, selected: Option<&Item>) {
         let consume = |k: Key, m: Modifiers| ctx.input_mut(|i| i.consume_key(m, k));
-        if consume(Key::Q, Modifiers::COMMAND) || consume(Key::W, Modifiers::COMMAND) {
+        if consume(Key::Q, Modifiers::COMMAND) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        if consume(Key::W, Modifiers::COMMAND) {
+            if self.can_hide() {
+                self.hide_window();
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
             return;
         }
         if self.view.is_form() {
@@ -1195,6 +1302,8 @@ impl App {
                 self.sel = 0;
             } else if self.view != View::Root {
                 self.back();
+            } else {
+                self.hide_window();
             }
         }
         // ⌫ on an empty line removes the scope token

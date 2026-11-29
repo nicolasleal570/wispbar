@@ -159,6 +159,7 @@ impl FileIndex {
 }
 
 /// Watches the system clipboard and sends each new text.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn watch_clipboard(ctx: eframe::egui::Context) -> Receiver<String> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
