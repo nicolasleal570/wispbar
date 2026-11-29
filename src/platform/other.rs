@@ -23,6 +23,8 @@ pub fn set_upper_third(_upper: bool) {}
 pub fn set_floating(_floating: bool) {}
 pub fn center_window() {}
 pub fn set_panel_chrome(_panel: bool) {}
+pub fn set_signal_sender(_tx: Sender<Signal>, _ctx: egui::Context) {}
+pub fn set_menu_bar(_show: bool, _toggle: Option<&str>) {}
 pub fn reduce_motion() -> bool {
     false
 }

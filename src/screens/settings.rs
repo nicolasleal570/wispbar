@@ -290,6 +290,9 @@ impl App {
             segmented(ui, &["Centre", "Upper third"], &mut pos);
         });
         prefs.upper_third = pos == 1;
+        srow(ui, "Show in menu bar", "Open, Settings and Quit, one click away", |ui| {
+            toggle(ui, &mut prefs.menu_bar);
+        });
         let mut login = self.status.login;
         srow(ui, "Open at login", "", |ui| {
             if toggle(ui, &mut login).changed() {

@@ -81,6 +81,8 @@ pub struct Prefs {
     pub step: f64,
     pub almost: f64,
     pub cycle_sizes: bool,
+    /// The icon in the menu bar, with Open, Settings and Quit.
+    pub menu_bar: bool,
 }
 
 impl Default for Prefs {
@@ -98,6 +100,7 @@ impl Default for Prefs {
             step: 32.0,
             almost: 0.9,
             cycle_sizes: true,
+            menu_bar: true,
         }
     }
 }

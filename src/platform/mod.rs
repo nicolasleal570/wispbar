@@ -33,6 +33,48 @@ pub enum Signal {
     Open(&'static str),
     /// The launcher's own shortcut was pressed while Settings or onboarding was open.
     TogglePressed,
+    /// From the menu bar icon's menu.
+    MenuOpen,
+    MenuSettings,
+    Quit,
+}
+
+/// A shortcut as a menu shows it: the key and its modifiers.
+#[derive(Debug, PartialEq, Default)]
+pub struct KeyEquivalent {
+    pub key: String,
+    pub cmd: bool,
+    pub alt: bool,
+    pub ctrl: bool,
+    pub shift: bool,
+}
+
+/// "alt+cmd+v" → key "v" with ⌥⌘. Keys a menu can't show (arrows, F-keys) give an empty key.
+pub fn key_equivalent(spec: &str) -> KeyEquivalent {
+    let mut k = KeyEquivalent::default();
+    for t in spec.split('+') {
+        match t {
+            "cmd" | "command" | "super" | "meta" => k.cmd = true,
+            "alt" | "option" => k.alt = true,
+            "ctrl" | "control" => k.ctrl = true,
+            "shift" => k.shift = true,
+            "space" => k.key = " ".into(),
+            "comma" => k.key = ",".into(),
+            "period" => k.key = ".".into(),
+            "minus" => k.key = "-".into(),
+            "equal" => k.key = "=".into(),
+            "semicolon" => k.key = ";".into(),
+            "quote" => k.key = "'".into(),
+            "slash" => k.key = "/".into(),
+            "backslash" => k.key = "\\".into(),
+            "backquote" => k.key = "`".into(),
+            "bracketleft" => k.key = "[".into(),
+            "bracketright" => k.key = "]".into(),
+            other if other.chars().count() == 1 => k.key = other.to_lowercase(),
+            _ => {}
+        }
+    }
+    k
 }
 
 /// Whether the folders file search reads (Desktop, Documents, Downloads) can be opened.

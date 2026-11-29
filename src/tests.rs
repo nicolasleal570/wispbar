@@ -733,13 +733,14 @@ fn settings_rows_work_from_the_keyboard() {
     let mut a = app();
     a.enter_panel(Panel::Settings(0));
     step(&mut a, vec![], Modifiers::NONE);
-    // rows: shortcut, Spotlight, Position, Open at login, Shortcut hints, Aliases, px, hours
-    down(&mut a, 5);
-    assert_eq!(a.kb_focus, Some(4));
+    // rows: shortcut, Spotlight, Position, Menu bar, Open at login, Shortcut hints, Aliases, px, hours
+    down(&mut a, 6);
+    assert_eq!(a.kb_focus, Some(5));
     press(&mut a, Key::Space, Modifiers::NONE);
     assert!(!a.data.prefs.show_hints, "Space works the focused row's switch");
-    press(&mut a, Key::ArrowUp, Modifiers::NONE);
-    press(&mut a, Key::ArrowUp, Modifiers::NONE);
+    for _ in 0..3 {
+        press(&mut a, Key::ArrowUp, Modifiers::NONE);
+    }
     assert_eq!(a.kb_focus, Some(2));
     press(&mut a, Key::ArrowLeft, Modifiers::NONE);
     assert!(!a.data.prefs.upper_third, "← steps a segmented choice");
@@ -831,4 +832,26 @@ fn cmd_r_on_a_layout_records_its_shortcut() {
     press(&mut a, Key::R, CMD);
     assert_eq!(a.panel, Some(Panel::Settings(4)));
     assert!(a.recording.as_deref().is_some_and(|r| r.starts_with("window.")));
+}
+
+// ---------- menu bar ----------
+
+#[test]
+fn the_menu_shows_the_launcher_shortcut() {
+    use crate::platform::{key_equivalent, KeyEquivalent};
+    assert_eq!(key_equivalent("cmd+space"), KeyEquivalent { key: " ".into(), cmd: true, ..Default::default() });
+    assert_eq!(key_equivalent("alt+cmd+v"), KeyEquivalent { key: "v".into(), cmd: true, alt: true, ..Default::default() });
+    assert_eq!(key_equivalent("ctrl+shift+comma").key, ",");
+    assert_eq!(key_equivalent("alt+left").key, "", "arrows aren't shown in the menu");
+}
+
+#[test]
+fn the_menu_bar_icon_is_on_by_default_and_can_be_switched_off() {
+    let mut a = app();
+    assert!(a.data.prefs.menu_bar);
+    a.enter_panel(Panel::Settings(0));
+    step(&mut a, vec![], Modifiers::NONE);
+    down(&mut a, 4);
+    press(&mut a, Key::Space, Modifiers::NONE);
+    assert!(!a.data.prefs.menu_bar);
 }

@@ -426,6 +426,7 @@ impl App {
         let skip_private = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let clip_rx = if shot.is_none() { Some(platform::watch_pasteboard(cc.egui_ctx.clone(), skip_private.clone())) } else { None };
         let (signal_tx, signals) = channel();
+        platform::set_signal_sender(signal_tx.clone(), cc.egui_ctx.clone());
         let hotkeys = if shot.is_none() { platform::Hotkeys::start(cc.egui_ctx.clone(), signal_tx) } else { None };
         let mut app = App::build(Wiring {
             ctx: cc.egui_ctx.clone(),
@@ -556,6 +557,7 @@ impl App {
         calc::set_rates(p.rem_px, p.work_hours);
         winmgmt::set_settings(winmgmt::Settings { inner_gap: p.inner_gap, outer_gap: p.outer_gap, step: p.step, almost: p.almost, cycle_sizes: p.cycle_sizes });
         platform::set_upper_third(p.upper_third);
+        platform::set_menu_bar(p.menu_bar && self.shot.is_none(), self.data.hotkeys.get("toggle").map(String::as_str));
         self.skip_private.store(p.skip_private, std::sync::atomic::Ordering::Relaxed);
     }
 
@@ -565,6 +567,7 @@ impl App {
         let Some(h) = &self.hotkeys else { return };
         let (report, failed) = h.apply(&bindings);
         eprintln!("{report}");
+        platform::set_menu_bar(self.data.prefs.menu_bar && self.shot.is_none(), self.data.hotkeys.get("toggle").map(String::as_str));
         self.shortcut_note = if failed.is_empty() {
             None
         } else {
@@ -1444,6 +1447,24 @@ impl App {
                     if self.panel == Some(Panel::Onboarding(screens::LAST_STEP)) {
                         self.finish_onboarding();
                     }
+                }
+                platform::Signal::MenuOpen => {
+                    if self.panel.is_some() {
+                        self.leave_panel(true);
+                    } else {
+                        self.reset_to_root();
+                        self.hidden_at = None;
+                        self.focus_search = true;
+                    }
+                }
+                platform::Signal::MenuSettings => {
+                    self.hidden_at = None;
+                    self.enter_panel(Panel::Settings(0));
+                }
+                platform::Signal::Quit => {
+                    self.quitting = true;
+                    self.save();
+                    self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 platform::Signal::Open(_) if self.panel.is_some() => {}
                 platform::Signal::Open(module) => {

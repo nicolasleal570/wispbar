@@ -413,3 +413,136 @@ pub fn emoji_image(e: &str, px: u32) -> Option<Vec<u8>> {
         text.drawAtPoint_withAttributes(NSPoint::new((side - size.width) / 2.0, (side - size.height) / 2.0), Some(&attrs));
     })
 }
+
+
+// ---------- menu bar icon ----------
+
+/// Where the menu bar menu sends its choices.
+static MENU_TX: Mutex<Option<(Sender<Signal>, egui::Context)>> = Mutex::new(None);
+
+pub fn set_signal_sender(tx: Sender<Signal>, ctx: egui::Context) {
+    if let Ok(mut s) = MENU_TX.lock() {
+        *s = Some((tx, ctx));
+    }
+}
+
+fn send(signal: Signal) {
+    if let Ok(s) = MENU_TX.lock() {
+        if let Some((tx, ctx)) = s.as_ref() {
+            let _ = tx.send(signal);
+            ctx.request_repaint();
+        }
+    }
+}
+
+objc2::define_class!(
+    // SAFETY: NSObject has no subclassing requirements and MenuTarget doesn't implement Drop.
+    #[unsafe(super(objc2_foundation::NSObject))]
+    #[name = "WispbarMenuTarget"]
+    struct MenuTarget;
+
+    impl MenuTarget {
+        #[unsafe(method(openWispbar:))]
+        fn open_wispbar(&self, _sender: Option<&objc2::runtime::AnyObject>) {
+            show();
+            send(Signal::MenuOpen);
+        }
+
+        #[unsafe(method(openSettings:))]
+        fn open_settings(&self, _sender: Option<&objc2::runtime::AnyObject>) {
+            show();
+            send(Signal::MenuSettings);
+        }
+
+        #[unsafe(method(quitWispbar:))]
+        fn quit_wispbar(&self, _sender: Option<&objc2::runtime::AnyObject>) {
+            send(Signal::Quit);
+        }
+    }
+);
+
+impl MenuTarget {
+    fn new() -> objc2::rc::Retained<Self> {
+        use objc2::AnyThread;
+        let this = Self::alloc().set_ivars(());
+        // SAFETY: NSObject's init on a freshly allocated object.
+        unsafe { objc2::msg_send![super(this), init] }
+    }
+}
+
+thread_local! {
+    /// The status item and its menu's target, kept alive while the icon is shown (main thread only).
+    static STATUS: std::cell::RefCell<Option<(objc2::rc::Retained<objc2_app_kit::NSStatusItem>, objc2::rc::Retained<MenuTarget>)>> =
+        const { std::cell::RefCell::new(None) };
+    static LAST_MENU: std::cell::RefCell<Option<(bool, Option<String>)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The template glyph: three rows, the first one selected. macOS tints it for light and dark menu bars.
+const MENU_BAR_GLYPH: &[u8] = include_bytes!("../../assets/menubar-template@2x.png");
+
+/// Shows or hides the menu bar icon; `toggle` is the launcher's shortcut, shown beside Open Wispbar.
+pub fn set_menu_bar(show: bool, toggle: Option<&str>) {
+    use objc2_app_kit::{NSEventModifierFlags, NSImage, NSMenu, NSMenuItem, NSStatusBar, NSVariableStatusItemLength};
+    use objc2::AnyThread;
+    use objc2_foundation::{NSData, NSSize, NSString};
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    // nothing to do when neither the switch nor the shortcut changed
+    let wanted = (show, toggle.map(str::to_string));
+    if LAST_MENU.with(|l| l.borrow().as_ref() == Some(&wanted)) {
+        return;
+    }
+    LAST_MENU.with(|l| *l.borrow_mut() = Some(wanted));
+    STATUS.with(|cell| {
+        let mut cell = cell.borrow_mut();
+        // rebuilt each time so the shortcut shown stays current
+        if let Some((item, _)) = cell.take() {
+            NSStatusBar::systemStatusBar().removeStatusItem(&item);
+        }
+        if !show {
+            return;
+        }
+        let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
+        let target = MenuTarget::new();
+        let target_obj: &objc2::runtime::AnyObject = &target;
+        if let Some(button) = item.button(mtm) {
+            let data = NSData::with_bytes(MENU_BAR_GLYPH);
+            if let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) {
+                image.setSize(NSSize::new(18.0, 18.0));
+                image.setTemplate(true);
+                button.setImage(Some(&image));
+            }
+            button.setToolTip(Some(&NSString::from_str("Wispbar")));
+        }
+        let menu = NSMenu::new(mtm);
+        let entry = |title: &str, action: objc2::runtime::Sel, key: &super::KeyEquivalent| {
+            // SAFETY: a plain menu item; its target outlives it (kept in STATUS).
+            let it = unsafe {
+                NSMenuItem::initWithTitle_action_keyEquivalent(mtm.alloc::<NSMenuItem>(), &NSString::from_str(title), Some(action), &NSString::from_str(&key.key))
+            };
+            let mut mask = NSEventModifierFlags::empty();
+            if key.cmd {
+                mask |= NSEventModifierFlags::Command;
+            }
+            if key.alt {
+                mask |= NSEventModifierFlags::Option;
+            }
+            if key.ctrl {
+                mask |= NSEventModifierFlags::Control;
+            }
+            if key.shift {
+                mask |= NSEventModifierFlags::Shift;
+            }
+            it.setKeyEquivalentModifierMask(mask);
+            // SAFETY: the target is an NSObject that responds to the action.
+            unsafe { it.setTarget(Some(target_obj)) };
+            it
+        };
+        let open_key = toggle.map(super::key_equivalent).unwrap_or_default();
+        menu.addItem(&entry("Open Wispbar", objc2::sel!(openWispbar:), &open_key));
+        menu.addItem(&entry("Settings…", objc2::sel!(openSettings:), &super::key_equivalent("cmd+comma")));
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        menu.addItem(&entry("Quit Wispbar", objc2::sel!(quitWispbar:), &super::key_equivalent("cmd+q")));
+        item.setMenu(Some(&menu));
+        *cell = Some((item, target));
+    });
+}
