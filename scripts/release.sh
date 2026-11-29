@@ -43,7 +43,8 @@ gh release create "$TAG" "$ZIP" "$ZIP.sig" --repo "$REPO" --title "Wispbar $VERS
 
 say "Updating the cask in $TAP_DIR"
 mkdir -p "$TAP_DIR/Casks"
-sed -e "s|@VERSION@|$VERSION|g" -e "s|@SHA256@|$SHA|g" -e "s|@REPO@|$REPO|g" -e "s|@OWNER@|$OWNER|g" \
+sed -e '/^# Template for /d' -e '/^# scripts\/release.sh fills/d' \
+  -e "s|@VERSION@|$VERSION|g" -e "s|@SHA256@|$SHA|g" -e "s|@REPO@|$REPO|g" -e "s|@OWNER@|$OWNER|g" \
   packaging/homebrew/wispbar.rb > "$TAP_DIR/Casks/wispbar.rb"
 (
   cd "$TAP_DIR"
