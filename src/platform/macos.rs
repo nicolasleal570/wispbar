@@ -252,6 +252,7 @@ pub fn spotlight_uses_cmd_space() -> Option<bool> {
     }
 }
 
+pub const FILES_SETTINGS: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders";
 pub const ACCESSIBILITY_SETTINGS: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 pub const KEYBOARD_SHORTCUTS_SETTINGS: &str = "x-apple.systempreferences:com.apple.Keyboard-Settings.extension";
 

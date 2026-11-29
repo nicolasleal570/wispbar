@@ -30,6 +30,7 @@ pub fn spotlight_uses_cmd_space() -> Option<bool> {
     None
 }
 pub const ACCESSIBILITY_SETTINGS: &str = "";
+pub const FILES_SETTINGS: &str = "";
 pub const KEYBOARD_SHORTCUTS_SETTINGS: &str = "";
 pub fn open_at_login() -> bool {
     false

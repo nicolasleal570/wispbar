@@ -77,6 +77,11 @@ impl App {
         }
         self.status.spotlight = platform::spotlight_uses_cmd_space();
         self.status.login = platform::open_at_login();
+        // once macOS has answered (here: no), reading again never re-prompts, so the row can follow
+        // the switch in System Settings › Files & Folders
+        if self.status.folders == Some(false) {
+            self.status.folders = Some(platform::folders_readable());
+        }
         self.status.checked = Some(Instant::now());
         self.ctx.request_repaint_after(Duration::from_millis(1600));
     }
@@ -243,7 +248,8 @@ impl App {
                 if consume(Key::OpenBracket, Modifiers::COMMAND) && step > 0 {
                     self.panel = Some(Panel::Onboarding(step - 1));
                 }
-                if (consume(Key::Enter, Modifiers::NONE) || consume(Key::CloseBracket, Modifiers::COMMAND)) && !editing {
+                let blocked = step == crate::screens::PERMISSIONS_STEP && !self.permissions_ok();
+                if (consume(Key::Enter, Modifiers::NONE) || consume(Key::CloseBracket, Modifiers::COMMAND)) && !editing && !blocked {
                     if step >= crate::screens::LAST_STEP {
                         self.finish_onboarding();
                     } else {

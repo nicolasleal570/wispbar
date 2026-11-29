@@ -614,7 +614,22 @@ pub fn segmented(ui: &mut Ui, options: &[&str], selected: &mut usize) -> Respons
 
 /// Lime button with its shortcut inside — onboarding and Settings only.
 pub fn primary_button(ui: &mut Ui, label: &str, keys: &[&str]) -> Response {
+    primary_button_enabled(ui, label, keys, true)
+}
+
+/// The primary button, greyed out and unclickable until `enabled`.
+pub fn primary_button_enabled(ui: &mut Ui, label: &str, keys: &[&str], enabled: bool) -> Response {
     let p = ui.painter().clone();
+    if !enabled {
+        let g = p.layout_no_wrap(label.to_owned(), font(13.5, Weight::Semibold), TEXT3);
+        let w = 14.0 + g.size().x + 10.0 + combo_width(&p, keys) + 8.0;
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
+        p.rect_filled(rect, CornerRadius::same(8), CONTROL_FILL);
+        let cy = rect.center().y;
+        draw_left_center(&p, g, rect.left() + 14.0, cy, TEXT3);
+        paint_combo(&p, pos2(rect.right() - 8.0 - combo_width(&p, keys), cy), keys, KeyTone::Quiet);
+        return resp;
+    }
     let g = p.layout_no_wrap(label.to_owned(), font(13.5, Weight::Semibold), ON_ACCENT);
     let w = 14.0 + g.size().x + 10.0 + combo_width(&p, keys) + 8.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 34.0), Sense::click());

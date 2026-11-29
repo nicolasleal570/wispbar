@@ -9,6 +9,8 @@ use eframe::egui::{self, pos2, vec2, Align, Align2, CornerRadius, Layout, Rect, 
 
 pub const ONBOARDING_SIZE: [f32; 2] = [960.0, 620.0];
 pub const LAST_STEP: usize = 5;
+/// The step that can't be left forward until both permissions are granted.
+pub const PERMISSIONS_STEP: usize = 4;
 const RAIL_W: f32 = 280.0;
 const BOTTOM_H: f32 = 64.0;
 
@@ -127,8 +129,14 @@ impl App {
         let bar_left = left.map(|r| r.right()).unwrap_or(rect.left());
         let bar = Rect::from_min_max(pos2(bar_left, bottom.top()), bottom.max);
         p.line_segment([bar.left_top(), bar.right_top()], Stroke::new(1.0, LINE));
+        let blocked = step == PERMISSIONS_STEP && !self.permissions_ok();
         let counter = if step == 0 { "Five short steps · about a minute".to_string() } else { format!("{step:02} / 05") };
-        p.text(pos2(bar.left() + 20.0, bar.center().y), Align2::LEFT_CENTER, counter, if step == 0 { font(12.5, Weight::Regular) } else { mono(12.0) }, TEXT3);
+        let cg = p.layout_no_wrap(counter, if step == 0 { font(12.5, Weight::Regular) } else { mono(12.0) }, TEXT3);
+        let cw = cg.size().x;
+        p.galley(pos2(bar.left() + 20.0, bar.center().y - cg.size().y / 2.0), cg, TEXT3);
+        if blocked {
+            p.text(pos2(bar.left() + 20.0 + cw + 14.0, bar.center().y), Align2::LEFT_CENTER, "Allow both permissions to continue", font(12.5, Weight::Regular), WARNING);
+        }
         let mut go: Option<usize> = None;
         let mut finish = false;
         ui.scope_builder(UiBuilder::new().max_rect(bar.shrink2(vec2(16.0, 15.0))).layout(Layout::right_to_left(Align::Center)), |ui| {
@@ -138,14 +146,17 @@ impl App {
                 5 => "Open Wispbar",
                 _ => "Continue",
             };
-            if primary_button(ui, label, &["↵"]).clicked() {
+            let resp = primary_button_enabled(ui, label, &["↵"], !blocked);
+            if blocked {
+                resp.on_hover_text("Wispbar needs Accessibility and Files & Folders to work");
+            } else if resp.clicked() {
                 if step == LAST_STEP {
                     finish = true;
                 } else {
                     go = Some(step + 1);
                 }
             }
-            if step == 2 || step == 4 {
+            if step == 2 {
                 if ghost_button(ui, "Skip", &[]).clicked() {
                     go = Some(step + 1);
                 }
@@ -388,11 +399,11 @@ impl App {
     }
 
     fn ob_permissions(&mut self, ui: &mut Ui) {
-        Self::eyebrow(ui, 4, "Permissions", "Only what each module needs", "Each permission names the modules it unlocks, so you know what you're saying yes to.");
+        Self::eyebrow(ui, 4, "Permissions", "Two permissions, then you're set", "Wispbar needs both to work. Each one says what it's used for.");
         ui.add_space(16.0);
         let ax = platform::accessibility_allowed();
         let mut open_ax = false;
-        srow(ui, "Accessibility", "Window Management moves windows; Clipboard pastes for you", |ui| {
+        srow(ui, "Accessibility", "Lets Wispbar move windows and paste for you", |ui| {
             if ax {
                 allowed(ui);
             } else if primary_button(ui, "Allow", &[]).clicked() {
@@ -407,12 +418,21 @@ impl App {
         srow(ui, "Files & Folders", "File Search reads Desktop, Documents, Downloads", |ui| {
             if folders == Some(true) {
                 allowed(ui);
-            } else if ghost_button(ui, if folders == Some(false) { "Try again" } else { "Allow" }, &[]).clicked() {
+            } else if folders == Some(false) {
+                // macOS asks only once; after a "Don't Allow" the switch lives in System Settings
+                if primary_button(ui, "Open Settings", &[]).clicked() {
+                    ask_folders = true;
+                }
+            } else if primary_button_enabled(ui, "Allow", &[], ax).clicked() {
                 ask_folders = true;
             }
         });
         if ask_folders {
-            self.status.folders = Some(platform::folders_readable());
+            if folders == Some(false) {
+                system::open(platform::FILES_SETTINGS);
+            } else {
+                self.status.folders = Some(platform::folders_readable());
+            }
         }
         let mut login = self.status.login;
         srow(ui, "Open at login", "Start Wispbar quietly when you log in", |ui| {
@@ -426,7 +446,12 @@ impl App {
         });
         self.set_prefs(prefs);
         ui.add_space(14.0);
-        ui.label(egui::RichText::new("Skipping one only turns off the module it unlocks. Window moves and paste then fall back to copying.").font(font(12.5, Weight::Regular)).color(TEXT3));
+        let note = if self.status.folders == Some(false) {
+            "A folder was declined. Switch Wispbar on under Files & Folders; this updates by itself."
+        } else {
+            "Accessibility opens System Settings: switch Wispbar on, then come back here."
+        };
+        ui.label(egui::RichText::new(note).font(font(12.5, Weight::Regular)).color(TEXT3));
         claim_to(ui, ui.cursor().top());
     }
 
@@ -489,6 +514,13 @@ impl App {
             p.galley(pos2(bx, y - gb.size().y / 2.0), gb, TEXT);
             leader(p, rec.left() + 18.0 + aw + 8.0, bx - 8.0, y + 1.0, EDGE);
         }
+    }
+}
+
+impl App {
+    /// Both permissions the onboarding asks for.
+    pub(crate) fn permissions_ok(&self) -> bool {
+        platform::accessibility_allowed() && self.status.folders == Some(true)
     }
 }
 
