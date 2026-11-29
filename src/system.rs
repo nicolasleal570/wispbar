@@ -23,17 +23,34 @@ pub fn scan_apps() -> Vec<AppEntry> {
     if let Some(h) = dirs::home_dir() {
         dirs.push(h.join("Applications"));
     }
-    let mut out: Vec<AppEntry> = vec![];
+    // apps that live on their own outside those folders
+    let singles: Vec<PathBuf> = vec!["/System/Library/CoreServices/Finder.app".into()];
+    apps_in(&dirs, &singles)
+}
+
+/// The apps in `dirs` and in their plain subfolders (suites like "Adobe Photoshop 2025/"), plus
+/// `singles` that exist. The first app of a name wins.
+pub(crate) fn apps_in(dirs: &[PathBuf], singles: &[PathBuf]) -> Vec<AppEntry> {
+    let is_app = |p: &std::path::Path| p.extension().is_some_and(|x| x == "app");
+    let mut found: Vec<PathBuf> = singles.iter().filter(|p| p.exists()).cloned().collect();
     for d in dirs {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        let Ok(rd) = std::fs::read_dir(d) else { continue };
         for e in rd.flatten() {
             let p = e.path();
-            if p.extension().map(|x| x == "app").unwrap_or(false) {
-                let name = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                if !out.iter().any(|a| a.name == name) {
-                    out.push(AppEntry { name, path: p });
+            if is_app(&p) {
+                found.push(p);
+            } else if e.file_type().is_ok_and(|t| t.is_dir()) && !dirs.contains(&p) {
+                if let Ok(sub) = std::fs::read_dir(&p) {
+                    found.extend(sub.flatten().map(|e| e.path()).filter(|p| is_app(p)));
                 }
             }
+        }
+    }
+    let mut out: Vec<AppEntry> = vec![];
+    for p in found {
+        let name = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        if !out.iter().any(|a| a.name == name) {
+            out.push(AppEntry { name, path: p });
         }
     }
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));

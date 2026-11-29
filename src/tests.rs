@@ -954,3 +954,19 @@ fn file_search_waits_for_setup_before_reading_folders() {
     a.finish_onboarding();
     assert!(a.files_started, "finishing setup starts file search");
 }
+
+#[test]
+fn apps_include_finder_and_apps_inside_suite_folders() {
+    let root = std::env::temp_dir().join(format!("wispbar-apps-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let apps = root.join("Applications");
+    for d in ["Safari.app/Contents", "Adobe Photoshop 2025/Adobe Photoshop 2025.app", "Utilities/Terminal.app"] {
+        std::fs::create_dir_all(apps.join(d)).unwrap();
+    }
+    let finder = root.join("CoreServices/Finder.app");
+    std::fs::create_dir_all(&finder).unwrap();
+    let found = system::apps_in(&[apps.clone(), apps.join("Utilities")], &[finder, root.join("Missing.app")]);
+    let names: Vec<&str> = found.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, ["Adobe Photoshop 2025", "Finder", "Safari", "Terminal"]);
+    let _ = std::fs::remove_dir_all(&root);
+}
