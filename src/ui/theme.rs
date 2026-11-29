@@ -62,6 +62,16 @@ pub const KEY_FILL_QUIET: Color32 = Color32::from_rgb(0x1F, 0x21, 0x25);
 pub const KEY_GLYPH: Color32 = Color32::from_rgb(0xD6, 0xD9, 0xDF);
 pub const KEY_GLYPH_QUIET: Color32 = Color32::from_rgb(0xA9, 0xAE, 0xB6);
 
+// ---------- controls ----------
+/// Toggle track when off, selected segment, secondary button fill.
+pub const CONTROL_FILL: Color32 = Color32::from_rgb(0x2C, 0x2F, 0x35);
+/// Toggle knob when off.
+pub const KNOB_OFF: Color32 = Color32::from_rgb(0x9A, 0x9F, 0xA8);
+/// Keycap while its shortcut fires.
+pub const KEY_FILL_PRESSED: Color32 = Color32::from_rgb(0x23, 0x25, 0x29);
+/// Window-layout diagram: the display behind the target rectangle.
+pub const DIAGRAM_SCREEN: Color32 = Color32::from_rgb(0x2A, 0x2D, 0x33);
+
 // ---------- dimensions (points) ----------
 pub const WIN_W: f32 = 720.0;
 /// Launcher height until phase 3 makes it follow its content.

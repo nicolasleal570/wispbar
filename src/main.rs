@@ -20,6 +20,9 @@ use ui::theme::{self, *};
 
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--gallery") {
+        return ui::gallery::run();
+    }
     let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1).cloned());
 
     let mut vp = egui::ViewportBuilder::default()
