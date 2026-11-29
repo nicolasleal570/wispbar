@@ -387,10 +387,33 @@ pub struct Scope<'a> {
     pub label: &'a str,
 }
 
+/// The scope token ("[■ Clipboard]") with its left edge at `left_center`; returns its right edge.
+pub fn paint_scope_token(p: &Painter, left_center: Pos2, s: &Scope) -> f32 {
+    let cy = left_center.y;
+    let g = p.layout_no_wrap(s.label.to_owned(), font(13.0, Weight::Regular), TEXT);
+    let w = 4.0 + 18.0 + 6.0 + g.size().x + 8.0;
+    let tok = Rect::from_min_size(pos2(left_center.x, cy - 13.0), vec2(w, 26.0));
+    p.rect_filled(tok, CornerRadius::same(6), SELECT);
+    p.rect_stroke(tok, CornerRadius::same(6), Stroke::new(1.0, EDGE), StrokeKind::Inside);
+    module_square(p, Rect::from_center_size(pos2(tok.left() + 4.0 + 9.0, cy), vec2(18.0, 18.0)), s.module);
+    p.galley(pos2(tok.left() + 28.0, cy - g.size().y / 2.0), g, TEXT);
+    tok.right()
+}
+
+/// A search line with no field: the token names what the body is editing (forms, note editor).
+pub fn paint_title_line(p: &Painter, rect: Rect, scope: &Scope, right_text: &str) {
+    p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, LINE));
+    paint_scope_token(p, pos2(rect.left() + S4, rect.center().y), scope);
+    if !right_text.is_empty() {
+        p.text(pos2(rect.right() - S4, rect.center().y), Align2::RIGHT_CENTER, right_text, font(12.0, Weight::Regular), TEXT3);
+    }
+}
+
 /// The 56 pt search line: optional scope token, the query field, and a hint on the right.
 /// Returns the text field's response.
 pub fn search_line(
     ui: &mut Ui,
+    id: egui::Id,
     rect: Rect,
     scope: Option<Scope>,
     query: &mut String,
@@ -402,14 +425,7 @@ pub fn search_line(
     let cy = rect.center().y;
     let mut x = rect.left() + S4;
     if let Some(s) = scope {
-        let g = p.layout_no_wrap(s.label.to_owned(), font(13.0, Weight::Regular), TEXT);
-        let w = 4.0 + 18.0 + 6.0 + g.size().x + 8.0;
-        let tok = Rect::from_min_size(pos2(x, cy - 13.0), vec2(w, 26.0));
-        p.rect_filled(tok, CornerRadius::same(6), SELECT);
-        p.rect_stroke(tok, CornerRadius::same(6), Stroke::new(1.0, EDGE), StrokeKind::Inside);
-        module_square(&p, Rect::from_center_size(pos2(tok.left() + 4.0 + 9.0, cy), vec2(18.0, 18.0)), s.module);
-        p.galley(pos2(tok.left() + 28.0, cy - g.size().y / 2.0), g, TEXT);
-        x = tok.right() + 10.0;
+        x = paint_scope_token(&p, pos2(x, cy), &s) + 10.0;
     }
     let mut right = rect.right() - S4;
     if let Some((label, keys)) = hint {
@@ -424,6 +440,7 @@ pub fn search_line(
     ui.put(
         field,
         TextEdit::singleline(query)
+            .id(id)
             .frame(false)
             .font(font(SIZE_SEARCH, Weight::Regular))
             .text_color(TEXT)
@@ -437,6 +454,7 @@ pub fn search_line(
 pub enum FooterLeft<'a> {
     Text(&'a str),
     Toast(&'a str),
+    Error(&'a str),
 }
 
 /// 40 pt footer: context or a confirmation on the left; "label keys" hints on the right.
@@ -450,6 +468,12 @@ pub fn paint_footer(p: &Painter, rect: Rect, left: FooterLeft, hints: &[(&str, &
         }
         FooterLeft::Toast(t) => {
             paint_check(p, pos2(rect.left() + S4 + 8.0, cy), 16.0);
+            p.text(pos2(rect.left() + S4 + 23.0, cy), Align2::LEFT_CENTER, t, font(SIZE_FOOTER, Weight::Regular), TEXT);
+        }
+        FooterLeft::Error(t) => {
+            let c = pos2(rect.left() + S4 + 8.0, cy);
+            p.circle_filled(c, 8.0, ERROR);
+            p.text(c, Align2::CENTER_CENTER, "!", font(11.0, Weight::Semibold), ON_ACCENT);
             p.text(pos2(rect.left() + S4 + 23.0, cy), Align2::LEFT_CENTER, t, font(SIZE_FOOTER, Weight::Regular), TEXT);
         }
     }
@@ -493,6 +517,11 @@ pub fn form_line(ui: &mut Ui, label: &str, value: &mut String, monospace: bool, 
     let field = Rect::from_min_max(pos2(rect.left() + 90.0, cy - 11.0), pos2(right, cy + 11.0));
     let fnt = if monospace { mono(13.5) } else { font(SIZE_ROW, Weight::Regular) };
     let resp = ui.put(field, TextEdit::singleline(value).frame(false).font(fnt).text_color(TEXT).desired_width(field.width()));
+    // `put` moves the layout cursor to the field's bottom; claim the rest of the 44 pt line
+    let gap = rect.bottom() - ui.cursor().top();
+    if gap > 0.0 {
+        ui.add_space(gap);
+    }
     let rule = match state {
         FieldState::Error(_) => ERROR,
         FieldState::Normal if resp.has_focus() => ACCENT,

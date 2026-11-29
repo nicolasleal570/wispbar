@@ -1,14 +1,13 @@
 mod calc;
+mod screens;
 mod emoji;
 mod store;
 mod system;
 mod ui;
 mod winmgmt;
 
-use eframe::egui::{
-    self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Id, Key, Layout, Modifiers, Rect, Sense,
-    Stroke, StrokeKind, TextEdit, UiBuilder,
-};
+use eframe::egui::{self, Color32, Event, FontId, Key, Modifiers};
+use ui::components::{Module, RowIcon};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -49,6 +48,7 @@ fn main() -> eframe::Result<()> {
     }
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned());
     let (start_view, start_query) = (arg("--view"), arg("--query"));
+    let args = args.clone();
     eframe::run_native(
         "Wispbar",
         opts,
@@ -72,6 +72,10 @@ fn main() -> eframe::Result<()> {
             }
             if let Some(q) = start_query {
                 app.query = q;
+            }
+            // screenshot helper: open the actions list (⌘K) on the first entry
+            if args.iter().any(|a| a == "--actions") {
+                app.actions_open = true;
             }
             Ok(Box::new(app))
         }),
@@ -113,48 +117,20 @@ impl View {
             View::Windows => "Window Management",
         }
     }
-    fn hint(&self) -> &'static str {
-        match self {
-            View::Root => "Search for apps and commands…",
-            View::Files => "Search files by name…",
-            View::Emoji => "Search emoji & symbols…",
-            View::Clipboard => "Type to filter entries…",
-            View::Notes => "Search notes…",
-            View::Snippets => "Search snippets…",
-            View::Quicklinks => "Search quicklinks…",
-            View::Windows => "Search window commands…",
-            _ => "",
-        }
+    /// Views whose selected entry opens in place by default.
+    fn expands(v: &View) -> bool {
+        matches!(v, View::Clipboard | View::Files | View::Snippets | View::Notes | View::Windows)
     }
     fn is_form(&self) -> bool {
         matches!(self, View::NoteEdit(_) | View::CreateSnippet | View::CreateQuicklink)
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Glyph {
-    Search,
-    Folder,
-    File,
-    Calc,
-    Emoji,
-    Clipboard,
-    Note,
-    NotePlus,
-    Snippet,
-    SnippetPlus,
-    Link,
-    LinkPlus,
-    Window,
-    Text,
-}
-
 #[derive(Clone)]
 enum Icon {
     App(String),
-    Glyph(Glyph, Color32),
+    Row(RowIcon),
     Win(usize),
-    Swatch(Color32),
 }
 
 #[derive(Clone, PartialEq)]
@@ -197,31 +173,40 @@ enum ActionId {
     ClearAll,
 }
 
-fn glyph_item(id: &str, title: &str, subtitle: &str, g: Glyph, c: Color32, act: Act) -> Item {
-    Item {
-        id: id.into(),
-        title: title.into(),
-        subtitle: subtitle.into(),
-        accessory: "Command".into(),
-        icon: Icon::Glyph(g, c),
-        act,
-    }
+fn glyph_item(id: &str, title: &str, subtitle: &str, m: Module, act: Act) -> Item {
+    Item { id: id.into(), title: title.into(), subtitle: subtitle.into(), accessory: String::new(), icon: Icon::Row(RowIcon::Module(m)), act }
+}
+
+/// Built-in aliases: typing one and pressing ⇥ scopes the line to that module.
+fn default_alias(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "cmd.clipboard" => "cb",
+        "cmd.files" => "f",
+        "cmd.emoji" => "e",
+        "cmd.notes" => "n",
+        "cmd.snippets" => "sn",
+        "cmd.quicklinks" => "q",
+        "cmd.windows" => "w",
+        "cmd.snippet.create" => "ns",
+        "cmd.note.create" => "nn",
+        _ => return None,
+    })
 }
 
 
 /// The core commands shown in the root search.
 fn core_commands() -> Vec<Item> {
     vec![
-        glyph_item("cmd.files", "Search Files", "File Search", Glyph::Search, MOD_FILES, Act::Go(View::Files)),
-        glyph_item("cmd.emoji", "Search Emoji & Symbols", "Emoji & Symbols", Glyph::Emoji, MOD_EMOJI, Act::Go(View::Emoji)),
-        glyph_item("cmd.clipboard", "Clipboard History", "Clipboard History", Glyph::Clipboard, MOD_CLIPBOARD, Act::Go(View::Clipboard)),
-        glyph_item("cmd.notes", "Search Notes", "Notes", Glyph::Note, MOD_NOTES, Act::Go(View::Notes)),
-        glyph_item("cmd.note.create", "Create Note", "Notes", Glyph::NotePlus, MOD_NOTES, Act::CreateNote),
-        glyph_item("cmd.snippets", "Search Snippets", "Snippets", Glyph::Snippet, MOD_SNIPPETS, Act::Go(View::Snippets)),
-        glyph_item("cmd.snippet.create", "Create Snippet", "Snippets", Glyph::SnippetPlus, MOD_SNIPPETS, Act::Go(View::CreateSnippet)),
-        glyph_item("cmd.quicklinks", "Search Quicklinks", "Quicklinks", Glyph::Link, MOD_QUICKLINKS, Act::Go(View::Quicklinks)),
-        glyph_item("cmd.quicklink.create", "Create Quicklink", "Quicklinks", Glyph::LinkPlus, MOD_QUICKLINKS, Act::Go(View::CreateQuicklink)),
-        glyph_item("cmd.windows", "Window Management", "Window Management", Glyph::Window, MOD_WINDOWS, Act::Go(View::Windows)),
+        glyph_item("cmd.files", "Search Files", "Files", Module::Files, Act::Go(View::Files)),
+        glyph_item("cmd.emoji", "Search Emoji & Symbols", "Emoji", Module::Emoji, Act::Go(View::Emoji)),
+        glyph_item("cmd.clipboard", "Clipboard History", "Clipboard", Module::Clipboard, Act::Go(View::Clipboard)),
+        glyph_item("cmd.notes", "Search Notes", "Notes", Module::Notes, Act::Go(View::Notes)),
+        glyph_item("cmd.note.create", "Create Note", "Notes", Module::Notes, Act::CreateNote),
+        glyph_item("cmd.snippets", "Search Snippets", "Snippets", Module::Snippets, Act::Go(View::Snippets)),
+        glyph_item("cmd.snippet.create", "Create Snippet", "Snippets", Module::Snippets, Act::Go(View::CreateSnippet)),
+        glyph_item("cmd.quicklinks", "Search Quicklinks", "Quicklinks", Module::Quicklinks, Act::Go(View::Quicklinks)),
+        glyph_item("cmd.quicklink.create", "Create Quicklink", "Quicklinks", Module::Quicklinks, Act::Go(View::CreateQuicklink)),
+        glyph_item("cmd.windows", "Window Management", "Window Management", Module::Windows, Act::Go(View::Windows)),
     ]
 }
 
@@ -261,6 +246,8 @@ struct Form {
     text: String,
     keyword: String,
     error: String,
+    /// Which line the error belongs to: 0 name, 1 body or link, 2 keyword.
+    error_field: usize,
 }
 
 struct App {
@@ -290,6 +277,12 @@ struct App {
     shot_sent: bool,
     dirty: bool,
     drawable_emoji: Vec<(&'static str, &'static str, &'static str)>,
+    /// The selected entry is shown in full under its row (Space toggles).
+    expanded: bool,
+    /// Filter typed while the actions list (⌘K) is open.
+    action_query: String,
+    /// Window height last sent to the OS; the window follows its content.
+    last_h: f32,
 }
 
 impl App {
@@ -319,13 +312,16 @@ impl App {
             clipboard: arboard::Clipboard::new().ok(),
             tx,
             rx,
-            form: Form { name: String::new(), text: String::new(), keyword: String::new(), error: String::new() },
+            form: Form { name: String::new(), text: String::new(), keyword: String::new(), error: String::new(), error_field: 0 },
             arg: String::new(),
             shot,
             frame: 0,
             shot_sent: false,
             dirty: false,
             drawable_emoji: vec![],
+            expanded: false,
+            action_query: String::new(),
+            last_h: WIN_H,
         }
     }
 
@@ -342,7 +338,7 @@ impl App {
 
     fn go(&mut self, v: View) {
         if v == View::CreateSnippet || v == View::CreateQuicklink {
-            self.form = Form { name: String::new(), text: String::new(), keyword: String::new(), error: String::new() };
+            self.form = Form { name: String::new(), text: String::new(), keyword: String::new(), error: String::new(), error_field: 0 };
         }
         if v == View::Files {
             // keep the typed text: searching files from the root carries it over
@@ -350,14 +346,17 @@ impl App {
             self.query.clear();
         }
         self.stack.push(self.view.clone());
+        self.expanded = View::expands(&v);
         self.view = v;
         self.sel = 0;
         self.actions_open = false;
+        self.action_query.clear();
         self.focus_search = true;
     }
 
     fn back(&mut self) {
         if let Some(v) = self.stack.pop() {
+            self.expanded = View::expands(&v);
             self.view = v;
             self.query.clear();
             self.sel = 0;
@@ -443,7 +442,7 @@ impl App {
                         title: n.title(),
                         subtitle: String::new(),
                         accessory: relative_time(n.modified),
-                        icon: Icon::Glyph(Glyph::Note, MOD_NOTES),
+                        icon: Icon::Row(RowIcon::Module(Module::Notes)),
                         act: Act::Note(n.id.clone()),
                     })
                     .collect();
@@ -460,7 +459,7 @@ impl App {
                         title: s.name.clone(),
                         subtitle: String::new(),
                         accessory: s.keyword.clone(),
-                        icon: Icon::Glyph(Glyph::Snippet, MOD_SNIPPETS),
+                        icon: Icon::Row(RowIcon::Module(Module::Snippets)),
                         act: Act::Snippet(s.id.clone()),
                     })
                     .collect();
@@ -477,14 +476,15 @@ impl App {
                 vec![Section { title: "Quicklinks".into(), items }]
             }
             View::Windows => {
-                let items = self
-                    .win_cmds
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, c)| q.is_empty() || match_tier(c.title, c.desc, &q).is_some())
-                    .map(|(i, c)| win_item(i, c))
-                    .collect();
-                vec![Section { title: "Commands".into(), items }]
+                let groups = ["Halves", "Thirds", "Fourths", "Quarters", "Sixths", "Size", "Move"];
+                let mut out: Vec<Section> = groups.iter().map(|g| Section { title: (*g).into(), items: vec![] }).collect();
+                for (i, c) in self.win_cmds.iter().enumerate() {
+                    if q.is_empty() || match_tier(c.title, c.desc, &q).is_some() {
+                        let g = groups.iter().position(|g| *g == win_group(c.key)).unwrap_or(5);
+                        out[g].items.push(win_item(i, c));
+                    }
+                }
+                out
             }
             View::QuicklinkArg(id) => {
                 let items = self
@@ -543,7 +543,7 @@ impl App {
                     title: r.input.clone(),
                     subtitle: r.output.clone(),
                     accessory: format!("{}|{}", r.in_label, r.out_label),
-                    icon: Icon::Glyph(Glyph::Calc, MOD_CALC),
+                    icon: Icon::Row(RowIcon::Module(Module::Calc)),
                     act: Act::Calc(r.copy.clone()),
                 }],
             });
@@ -561,7 +561,7 @@ impl App {
         let mut hits: Vec<(u8, f64, Item)> = all
             .into_iter()
             .filter_map(|it| {
-                let tier = match_tier(&it.title, &it.subtitle, q)?;
+                let tier = if default_alias(&it.id) == Some(q) { 0 } else { match_tier(&it.title, &it.subtitle, q)? };
                 Some((tier, self.data.score(&it.id), it))
             })
             .collect();
@@ -588,10 +588,10 @@ impl App {
             }
         }
         out.push(Section {
-            title: format!("Use \"{}\" with…", self.query.trim()),
+            title: format!("Use “{}” with", self.query.trim()),
             items: vec![
-                glyph_item("fallback.files", "Search Files", "File Search", Glyph::Search, MOD_FILES, Act::Go(View::Files)),
-                glyph_item("fallback.emoji", "Search Emoji & Symbols", "Emoji & Symbols", Glyph::Emoji, MOD_EMOJI, Act::Go(View::Emoji)),
+                glyph_item("fallback.files", "Search Files", "Files", Module::Files, Act::Go(View::Files)),
+                glyph_item("fallback.emoji", "Search Emoji & Symbols", "Emoji", Module::Emoji, Act::Go(View::Emoji)),
             ],
         });
         out
@@ -752,29 +752,41 @@ impl App {
     }
 
     fn save_form(&mut self) {
+        let fail = |app: &mut App, field: usize, msg: String| {
+            app.form.error = msg;
+            app.form.error_field = field;
+        };
         let f = &self.form;
         match self.view {
             View::CreateSnippet => {
-                if f.name.trim().is_empty() || f.text.is_empty() {
-                    self.form.error = "Name and snippet are required".into();
-                    return;
+                let kw = f.keyword.trim().to_string();
+                if f.name.trim().is_empty() {
+                    return fail(self, 0, "Give the snippet a name".into());
+                }
+                if f.text.is_empty() {
+                    return fail(self, 1, "The snippet is empty".into());
                 }
                 if f.text.chars().count() > 65_536 {
-                    self.form.error = "Snippet length limit exceeded".into();
-                    return;
+                    return fail(self, 1, "Snippet length limit exceeded".into());
+                }
+                if let Some(other) = self.data.snippets.iter().find(|s| !kw.is_empty() && s.keyword == kw) {
+                    let msg = format!("“{kw}” already expands “{}”", other.name);
+                    return fail(self, 2, msg);
                 }
                 self.data.snippets.push(store::Snippet {
                     id: store::new_id(),
                     name: f.name.trim().into(),
                     text: f.text.clone(),
-                    keyword: f.keyword.trim().into(),
+                    keyword: kw,
                 });
                 self.toast("Snippet created", true);
             }
             View::CreateQuicklink => {
-                if f.name.trim().is_empty() || f.text.trim().is_empty() {
-                    self.form.error = "Name and link are required".into();
-                    return;
+                if f.name.trim().is_empty() {
+                    return fail(self, 0, "Give the quicklink a name".into());
+                }
+                if f.text.trim().is_empty() {
+                    return fail(self, 1, "Add the link to open".into());
                 }
                 self.data.quicklinks.push(store::Quicklink { id: store::new_id(), name: f.name.trim().into(), link: f.text.trim().into() });
                 self.toast("Quicklink created", true);
@@ -792,7 +804,7 @@ fn file_item(name: &str, p: &std::path::Path, is_dir: bool) -> Item {
         title: name.into(),
         subtitle: system::home_relative(p.parent().unwrap_or(p)),
         accessory: String::new(),
-        icon: if name.ends_with(".app") { Icon::App(name.trim_end_matches(".app").into()) } else { Icon::Glyph(if is_dir { Glyph::Folder } else { Glyph::File }, if is_dir { MOD_FILES } else { MOD_NEUTRAL }) },
+        icon: if name.ends_with(".app") { Icon::App(name.trim_end_matches(".app").into()) } else { Icon::Row(if is_dir { RowIcon::Module(Module::Files) } else { RowIcon::Neutral("doc") }) },
         act: Act::File(p.to_path_buf()),
     }
 }
@@ -806,8 +818,27 @@ fn quicklink_item(l: &store::Quicklink, arg: Option<String>) -> Item {
             _ => l.link.clone(),
         },
         accessory: "Quicklink".into(),
-        icon: Icon::Glyph(Glyph::Link, MOD_QUICKLINKS),
+        icon: Icon::Row(RowIcon::Module(Module::Quicklinks)),
         act: Act::Quicklink(l.id.clone(), arg),
+    }
+}
+
+/// The family a window command is listed under.
+fn win_group(key: &str) -> &'static str {
+    if key.ends_with("Half") {
+        "Halves"
+    } else if key.contains("Third") {
+        "Thirds"
+    } else if key.contains("Fourth") {
+        "Fourths"
+    } else if key.contains("Quarter") {
+        "Quarters"
+    } else if key.contains("Sixth") {
+        "Sixths"
+    } else if key.starts_with("move") || key.starts_with("nudge") || key.ends_with("Display") {
+        "Move"
+    } else {
+        "Size"
     }
 }
 
@@ -847,9 +878,9 @@ fn clip_kind(t: &str) -> ClipKind {
 fn clip_item(i: usize, text: &str) -> Item {
     let first: String = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(70).collect();
     let icon = match clip_kind(text) {
-        ClipKind::Link => Icon::Glyph(Glyph::Link, MOD_QUICKLINKS),
-        ClipKind::Color(c) => Icon::Swatch(c),
-        ClipKind::Text => Icon::Glyph(Glyph::Text, MOD_NEUTRAL),
+        ClipKind::Link => Icon::Row(RowIcon::Neutral("link")),
+        ClipKind::Color(c) => Icon::Row(RowIcon::Swatch(c)),
+        ClipKind::Text => Icon::Row(RowIcon::Neutral(if text.trim().contains('\n') { "code" } else { "text" })),
     };
     Item { id: String::new(), title: first, subtitle: String::new(), accessory: String::new(), icon, act: Act::Clip(i) }
 }
@@ -869,146 +900,6 @@ fn relative_time(ts: i64) -> String {
     }
 }
 
-
-// ---------- drawing helpers ----------
-
-fn app_color(name: &str) -> Color32 {
-    let palette = APP_PALETTE;
-    let h = name.bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ b as u32);
-    palette[(h % palette.len() as u32) as usize]
-}
-
-fn draw_glyph(p: &egui::Painter, r: Rect, g: Glyph, c: Color32) {
-    let s = Stroke::new(1.5, ON_MODULE);
-    p.rect_filled(r, CornerRadius::same(5), c);
-    let r = r.shrink(4.5);
-    let w = ON_MODULE;
-    match g {
-        Glyph::Search => {
-            p.circle_stroke(r.center() - vec2(1.5, 1.5), r.width() * 0.32, s);
-            p.line_segment([r.center() + vec2(2.0, 2.0), r.right_bottom()], s);
-        }
-        Glyph::Folder | Glyph::File => {
-            if g == Glyph::Folder {
-                p.rect_filled(Rect::from_min_max(r.left_top() + vec2(0.0, 2.0), r.right_bottom()), CornerRadius::same(2), w);
-            } else {
-                let page = r.shrink2(vec2(r.width() * 0.15, 0.0));
-                p.rect_filled(page, CornerRadius::same(2), w);
-                let fold = r.width() * 0.3;
-                p.add(egui::Shape::convex_polygon(
-                    vec![page.right_top() - vec2(fold, 0.0), page.right_top(), page.right_top() + vec2(0.0, fold)],
-                    c,
-                    Stroke::NONE,
-                ));
-            }
-        }
-        Glyph::Calc => {
-            p.rect_stroke(r.shrink2(vec2(1.5, 0.0)), CornerRadius::same(2), s, StrokeKind::Inside);
-            p.line_segment([r.left_top() + vec2(4.0, 4.0), r.right_top() + vec2(-4.0, 4.0)], s);
-        }
-        Glyph::Emoji => {
-            p.circle_stroke(r.center(), r.width() * 0.48, s);
-            p.circle_filled(r.center() + vec2(-2.5, -1.5), 1.1, w);
-            p.circle_filled(r.center() + vec2(2.5, -1.5), 1.1, w);
-            p.line_segment([r.center() + vec2(-2.5, 2.5), r.center() + vec2(2.5, 2.5)], s);
-        }
-        Glyph::Clipboard => {
-            p.rect_stroke(r.shrink2(vec2(1.5, 0.0)), CornerRadius::same(2), s, StrokeKind::Inside);
-            p.rect_filled(Rect::from_center_size(r.center_top(), vec2(5.0, 3.0)), CornerRadius::same(1), w);
-        }
-        Glyph::Note | Glyph::NotePlus | Glyph::Text => {
-            for i in 0..3 {
-                let y = r.top() + 2.0 + i as f32 * 3.5;
-                p.line_segment([pos2(r.left() + 1.0, y), pos2(r.right() - 1.0 - i as f32 * 2.0, y)], s);
-            }
-            if g == Glyph::NotePlus {
-                p.circle_filled(r.right_bottom() - vec2(1.0, 1.0), 3.0, w);
-            }
-        }
-        Glyph::Snippet | Glyph::SnippetPlus => {
-            p.line_segment([r.left_center() + vec2(4.0, -4.0), r.left_center()], s);
-            p.line_segment([r.left_center(), r.left_center() + vec2(4.0, 4.0)], s);
-            p.line_segment([r.right_center() + vec2(-4.0, -4.0), r.right_center()], s);
-            p.line_segment([r.right_center(), r.right_center() + vec2(-4.0, 4.0)], s);
-            if g == Glyph::SnippetPlus {
-                p.circle_filled(r.center(), 2.0, w);
-            }
-        }
-        Glyph::Link | Glyph::LinkPlus => {
-            p.circle_stroke(r.center() + vec2(-2.0, 2.0), 3.0, s);
-            p.circle_stroke(r.center() + vec2(2.0, -2.0), 3.0, s);
-            if g == Glyph::LinkPlus {
-                p.circle_filled(r.right_bottom(), 2.5, w);
-            }
-        }
-        Glyph::Window => {
-            p.rect_stroke(r, CornerRadius::same(2), s, StrokeKind::Inside);
-            p.rect_filled(Rect::from_min_max(r.min, pos2(r.center().x, r.max.y)), CornerRadius::same(2), w);
-        }
-    }
-}
-
-/// A small screen with the window's target region, worked out with the real layout math.
-fn draw_win_icon(p: &egui::Painter, r: Rect, cmd: &winmgmt::WinCmd, big: bool) {
-    let frame = r;
-    p.rect_filled(frame, CornerRadius::same(if big { 8 } else { 4 }), KEY_FILL);
-    let inner = frame.shrink(if big { 6.0 } else { 2.5 });
-    let screen = winmgmt::R::new(0.0, 0.0, 1000.0, 1000.0);
-    let win = winmgmt::R::new(300.0, 300.0, 400.0, 400.0);
-    let mut st = winmgmt::State::default();
-    let settings = winmgmt::Settings { step: 120.0, ..winmgmt::SETTINGS };
-    let screens = [screen, winmgmt::R::new(1000.0, 0.0, 1000.0, 1000.0)];
-    let target = match cmd.kind {
-        winmgmt::Kind::Restore => Some(winmgmt::R::new(150.0, 200.0, 500.0, 450.0)),
-        _ => winmgmt::compute(cmd, "preview", win, &screens, &settings, &mut st),
-    };
-    let to_rect = |t: winmgmt::R| {
-        let sx = inner.width() / 1000.0;
-        let sy = inner.height() / 1000.0;
-        Rect::from_min_size(
-            pos2(inner.left() + (t.x as f32).clamp(0.0, 1000.0) * sx, inner.top() + t.y as f32 * sy),
-            vec2((t.w as f32).min(1000.0) * sx, t.h as f32 * sy),
-        )
-        .intersect(inner)
-    };
-    let moves = matches!(cmd.kind, winmgmt::Kind::Smaller | winmgmt::Kind::Larger | winmgmt::Kind::Nudge(_) | winmgmt::Kind::Move(_) | winmgmt::Kind::Center | winmgmt::Kind::Restore | winmgmt::Kind::Display(_));
-    if moves {
-        p.rect_stroke(to_rect(win), CornerRadius::same(2), Stroke::new(1.0, TEXT3), StrokeKind::Inside);
-    }
-    if let Some(t) = target {
-        let t = if matches!(cmd.kind, winmgmt::Kind::Display(_)) { winmgmt::R::new(t.x - 1000.0 + 500.0, t.y, t.w * 0.5, t.h) } else { t };
-        p.rect_filled(to_rect(t), CornerRadius::same(2), TEXT);
-    }
-}
-
-fn paint_icon(p: &egui::Painter, r: Rect, icon: &Icon, cmds: &[winmgmt::WinCmd]) {
-    match icon {
-        Icon::App(name) => {
-            let c = app_color(name);
-            p.rect_filled(r, CornerRadius::same(5), c);
-            let letter: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-            p.text(r.center(), Align2::CENTER_CENTER, letter, FontId::proportional(12.0), ON_MODULE);
-        }
-        Icon::Glyph(g, c) => draw_glyph(p, r, *g, *c),
-        Icon::Win(i) => {
-            if let Some(c) = cmds.get(*i) {
-                draw_win_icon(p, r, c, false);
-            }
-        }
-        Icon::Swatch(c) => {
-            p.rect_filled(r.shrink(1.0), CornerRadius::same(5), *c);
-            p.rect_stroke(r.shrink(1.0), CornerRadius::same(5), Stroke::new(1.0, LINE), StrokeKind::Inside);
-        }
-    }
-}
-
-fn key_cap(ui: &mut egui::Ui, text: &str) {
-    let galley = ui.painter().layout_no_wrap(text.into(), FontId::proportional(12.0), TEXT2);
-    let size = vec2(galley.size().x + 10.0, 20.0);
-    let (r, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(r, CornerRadius::same(KEY_RADIUS), KEY_FILL);
-    ui.painter().galley(r.center() - galley.size() / 2.0, galley, TEXT2);
-}
 
 // ---------- the frame ----------
 
@@ -1040,50 +931,19 @@ impl eframe::App for App {
                 title: n.to_string(),
                 subtitle: String::new(),
                 accessory: String::new(),
-                icon: Icon::Glyph(Glyph::Emoji, MOD_EMOJI),
+                icon: Icon::Row(RowIcon::Module(Module::Emoji)),
                 act: Act::Emoji(e.to_string()),
             })
         } else {
             flat.get(self.sel).cloned()
         };
+        if self.actions_open && selected.is_none() {
+            self.actions_open = false;
+        }
 
         self.keys(ctx, count, selected.as_ref());
-
-        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
-            let full = ui.max_rect();
-            let painter = ui.painter().clone();
-            painter.rect_filled(full, CornerRadius::same(WIN_RADIUS), BG);
-            let header = Rect::from_min_size(full.min, vec2(full.width(), HEADER_H));
-            let footer = Rect::from_min_max(pos2(full.left(), full.bottom() - FOOTER_H), full.max);
-            let body = Rect::from_min_max(pos2(full.left(), header.bottom()), pos2(full.right(), footer.top()));
-            painter.line_segment([header.left_bottom(), header.right_bottom()], Stroke::new(1.0, LINE));
-            painter.rect_filled(footer, CornerRadius { nw: 0, ne: 0, sw: WIN_RADIUS, se: WIN_RADIUS }, SUNK);
-            painter.line_segment([footer.left_top(), footer.right_top()], Stroke::new(1.0, LINE));
-
-            // let the window be dragged from the footer
-            let drag = ui.interact(footer, Id::new("drag_footer"), Sense::click_and_drag());
-            if drag.drag_started() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-            }
-
-            ui.scope_builder(UiBuilder::new().max_rect(header.shrink2(vec2(16.0, 0.0))), |ui| self.draw_header(ui));
-            ui.scope_builder(UiBuilder::new().max_rect(body), |ui| match self.view.clone() {
-                View::Emoji => self.draw_emoji(ui, &emoji_list),
-                View::NoteEdit(id) => self.draw_note_editor(ui, &id),
-                View::CreateSnippet | View::CreateQuicklink => self.draw_form(ui),
-                v => {
-                    let detail = matches!(v, View::Clipboard | View::Files | View::Snippets | View::Notes);
-                    self.draw_list(ui, &sections, detail, selected.as_ref());
-                }
-            });
-            ui.scope_builder(UiBuilder::new().max_rect(footer.shrink2(vec2(12.0, 0.0))), |ui| self.draw_footer(ui, selected.as_ref()));
-
-            if self.actions_open {
-                if let Some(it) = &selected {
-                    self.draw_actions(ctx, full, it);
-                }
-            }
-        });
+        self.fit_height(ctx, &sections, selected.as_ref());
+        self.draw(ctx, &sections, &emoji_list, selected.as_ref());
 
         if self.dirty {
             self.save();
@@ -1192,6 +1052,8 @@ impl App {
         if consume(Key::K, Modifiers::COMMAND) {
             self.actions_open = !self.actions_open && selected.is_some();
             self.action_sel = 0;
+            self.action_query.clear();
+            self.focus_search = true;
             return;
         }
         if self.actions_open {
@@ -1199,9 +1061,14 @@ impl App {
                 self.actions_open = false;
                 return;
             };
-            let acts = App::actions_for(item);
+            let acts = self.filtered_actions(item);
+            if self.action_sel >= acts.len() {
+                self.action_sel = acts.len().saturating_sub(1);
+            }
             if consume(Key::Escape, Modifiers::NONE) {
                 self.actions_open = false;
+                self.action_query.clear();
+                self.focus_search = true;
             } else if consume(Key::ArrowDown, Modifiers::NONE) {
                 self.action_sel = (self.action_sel + 1).min(acts.len().saturating_sub(1));
             } else if consume(Key::ArrowUp, Modifiers::NONE) {
@@ -1209,13 +1076,35 @@ impl App {
             } else if consume(Key::Enter, Modifiers::NONE) {
                 if let Some(a) = acts.get(self.action_sel) {
                     self.actions_open = false;
+                    self.action_query.clear();
                     let it = item.clone();
                     self.run(&it, a.2);
                 }
             }
             return;
         }
-        let cols = if self.view == View::Emoji { 8 } else { 1 };
+        // ⇥ scopes the line: into the selected module, or the module whose alias was typed
+        if consume(Key::Tab, Modifiers::NONE) {
+            let q = self.query.trim().to_lowercase();
+            let by_alias = core_commands().into_iter().find(|c| default_alias(&c.id) == Some(q.as_str()) && matches!(c.act, Act::Go(_)));
+            let target = match (selected.map(|s| &s.act), by_alias) {
+                (_, Some(c)) => Some(c),
+                (Some(Act::Go(_)), None) => selected.cloned(),
+                _ => None,
+            };
+            if let Some(it) = target {
+                self.run(&it, ActionId::Primary);
+                self.query.clear();
+            }
+            return;
+        }
+        // Space on an empty line opens the selected entry in place
+        if self.query.is_empty() && View::expands(&self.view) && consume(Key::Space, Modifiers::NONE) {
+            self.expanded = !self.expanded;
+            ctx.input_mut(|i| i.events.retain(|e| !matches!(e, Event::Text(t) if t == " ")));
+            self.sel_moved = true;
+        }
+        let cols = if self.view == View::Emoji { screens::EMOJI_COLS } else { 1 };
         let old = self.sel;
         if consume(Key::ArrowDown, Modifiers::NONE) && count > 0 {
             self.sel = (self.sel + cols).min(count - 1);
@@ -1237,9 +1126,8 @@ impl App {
         if let Some(item) = selected {
             let it = item.clone();
             if consume(Key::Enter, Modifiers::COMMAND) {
-                let has_secondary = App::actions_for(&it).iter().any(|a| a.2 == ActionId::Secondary || a.2 == ActionId::Reveal);
                 let how = App::actions_for(&it).iter().find(|a| a.2 == ActionId::Secondary || a.2 == ActionId::Reveal).map(|a| a.2);
-                self.run(&it, if has_secondary { how.unwrap() } else { ActionId::Primary });
+                self.run(&it, how.unwrap_or(ActionId::Primary));
                 return;
             }
             if consume(Key::Enter, Modifiers::NONE) {
@@ -1268,536 +1156,13 @@ impl App {
                 self.back();
             }
         }
+        // ⌫ on an empty line removes the scope token
         if self.view != View::Root && self.query.is_empty() && !matches!(self.view, View::QuicklinkArg(_)) {
             if ctx.input(|i| i.key_pressed(Key::Backspace)) {
                 self.back();
             }
         }
     }
-
-    fn draw_header(&mut self, ui: &mut egui::Ui) {
-        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            if self.view != View::Root {
-                let (r, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
-                ui.painter().rect_filled(r, CornerRadius::same(6), if resp.hovered() { SELECT } else { RAISED });
-                ui.painter().text(r.center(), Align2::CENTER_CENTER, "←", FontId::proportional(15.0), TEXT);
-                if resp.clicked() {
-                    self.back();
-                    return;
-                }
-                ui.add_space(4.0);
-            }
-            match self.view.clone() {
-                View::NoteEdit(_) | View::CreateSnippet | View::CreateQuicklink => {
-                    ui.label(egui::RichText::new(self.view.title()).size(16.0).color(TEXT));
-                }
-                View::QuicklinkArg(id) => {
-                    let link = self.data.quicklinks.iter().find(|l| l.id == id).cloned();
-                    if let Some(l) = link {
-                        ui.label(egui::RichText::new(&l.name).size(16.0).color(TEXT));
-                        ui.add_space(6.0);
-                        let hint = store::quicklink_argument(&l.link).unwrap_or_default();
-                        let resp = ui.add(
-                            TextEdit::singleline(&mut self.arg)
-                                .id(Id::new("arg"))
-                                .hint_text(hint)
-                                .font(FontId::proportional(15.0))
-                                .desired_width(220.0),
-                        );
-                        if self.focus_search {
-                            resp.request_focus();
-                            self.focus_search = false;
-                        }
-                    }
-                }
-                _ => {
-                    let before = self.query.clone();
-                    let resp = ui.add(
-                        TextEdit::singleline(&mut self.query)
-                            .id(Id::new("search"))
-                            .frame(false)
-                            .hint_text(egui::RichText::new(self.view.hint()).color(TEXT3))
-                            .font(FontId::proportional(18.0))
-                            .text_color(TEXT)
-                            .desired_width(ui.available_width() - if self.view == View::Root { 0.0 } else { 140.0 }),
-                    );
-                    if self.focus_search || (!resp.has_focus() && !self.actions_open) {
-                        resp.request_focus();
-                        self.focus_search = false;
-                    }
-                    if self.query != before {
-                        self.sel = 0;
-                    }
-                    if self.view != View::Root {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(egui::RichText::new(self.view.title()).size(13.0).color(TEXT3));
-                        });
-                    }
-                }
-            }
-        });
-    }
-
-    fn draw_footer(&mut self, ui: &mut egui::Ui, selected: Option<&Item>) {
-        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            let toast = self.toast.as_ref().filter(|t| t.2.elapsed() < Duration::from_millis(2600)).cloned();
-            if let Some((msg, ok, _)) = toast {
-                let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                ui.painter().circle_filled(r.center(), 6.0, if ok { ACCENT } else { ERROR });
-                ui.painter().text(r.center(), Align2::CENTER_CENTER, if ok { "✓" } else { "!" }, FontId::proportional(10.0), if ok { ON_ACCENT } else { ON_MODULE });
-                ui.label(egui::RichText::new(msg).size(13.0).color(TEXT2));
-            } else {
-                let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                let p = ui.painter();
-                p.rect_filled(r, CornerRadius::same(5), ACCENT);
-                p.line_segment([r.left_bottom() + vec2(5.0, -5.0), r.right_top() + vec2(-5.0, 5.0)], Stroke::new(2.0, ON_ACCENT));
-                let label = match (&self.view, selected) {
-                    (View::Root, _) => "Wispbar".to_string(),
-                    (View::Emoji, Some(it)) => title_case(&it.title),
-                    (v, _) => v.title().to_string(),
-                };
-                ui.label(egui::RichText::new(label).size(13.0).color(TEXT2));
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if self.view.is_form() {
-                    if let View::NoteEdit(_) = self.view {
-                        key_cap(ui, "esc");
-                        ui.label(egui::RichText::new("Done").size(13.0).color(TEXT));
-                    } else {
-                        key_cap(ui, "↵");
-                        key_cap(ui, "⌘");
-                        ui.label(egui::RichText::new(format!("{}", self.view.title().replace("Create", "Save"))).size(13.0).color(TEXT));
-                    }
-                    return;
-                }
-                if let Some(item) = selected {
-                    key_cap(ui, "K");
-                    key_cap(ui, "⌘");
-                    ui.label(egui::RichText::new("Actions").size(13.0).color(TEXT2));
-                    let (r, _) = ui.allocate_exact_size(vec2(1.0, 16.0), Sense::hover());
-                    ui.painter().rect_filled(r, CornerRadius::ZERO, LINE);
-                    key_cap(ui, "↵");
-                    let primary = App::actions_for(item).first().map(|a| a.0).unwrap_or("Open");
-                    ui.label(egui::RichText::new(primary).size(13.0).color(TEXT));
-                }
-            });
-        });
-    }
-
-    fn draw_list(&mut self, ui: &mut egui::Ui, sections: &[Section], detail: bool, selected: Option<&Item>) {
-        let full = ui.max_rect();
-        let list_rect = if detail { Rect::from_min_max(full.min, pos2(full.left() + full.width() * 0.38, full.bottom())) } else { full };
-        let mut clicked: Option<(usize, bool)> = None;
-        ui.scope_builder(UiBuilder::new().max_rect(list_rect.shrink2(vec2(8.0, 0.0))), |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.add_space(6.0);
-                let mut idx = 0;
-                let total: usize = sections.iter().map(|s| s.items.len()).sum();
-                if total == 0 {
-                    ui.add_space(70.0);
-                    ui.vertical_centered(|ui| {
-                        let msg = match &self.view {
-                            View::Files if self.query.trim().is_empty() => {
-                                if *self.files.done.read().unwrap() {
-                                    format!("Type to search {} files and folders", calc::fmt_num(self.files.count() as f64))
-                                } else {
-                                    format!("Indexing files… {}", calc::fmt_num(self.files.count() as f64))
-                                }
-                            }
-                            View::Clipboard if self.data.clipboard.is_empty() => "Copy something to start your history".into(),
-                            _ => "No Results".into(),
-                        };
-                        ui.label(egui::RichText::new(msg).size(14.0).color(TEXT2));
-                    });
-                }
-                for s in sections {
-                    if s.items.is_empty() {
-                        continue;
-                    }
-                    if !s.title.is_empty() {
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            ui.add_space(8.0);
-                            ui.label(egui::RichText::new(&s.title).size(12.0).color(TEXT2));
-                        });
-                        ui.add_space(2.0);
-                    }
-                    for it in &s.items {
-                        let is_sel = idx == self.sel;
-                        let calc = it.id == "calc";
-                        let h = if calc { 96.0 } else { ROW_H };
-                        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
-                        if is_sel {
-                            ui.painter().rect_filled(r, CornerRadius::same(8), SELECT);
-                            if self.sel_moved {
-                                resp.scroll_to_me(None);
-                            }
-                        } else if resp.hovered() {
-                            ui.painter().rect_filled(r, CornerRadius::same(8), RAISED);
-                        }
-                        if calc {
-                            paint_calc(ui.painter(), r, it);
-                        } else {
-                            self.paint_row(ui.painter(), r, it, detail);
-                        }
-                        if resp.clicked() {
-                            clicked = Some((idx, resp.double_clicked() || !detail));
-                        }
-                        idx += 1;
-                    }
-                }
-                ui.add_space(6.0);
-            });
-        });
-        self.sel_moved = false;
-        if let Some((i, run)) = clicked {
-            self.sel = i;
-            if run {
-                let flat: Vec<&Item> = sections.iter().flat_map(|s| s.items.iter()).collect();
-                if let Some(it) = flat.get(i) {
-                    let it = (*it).clone();
-                    self.run(&it, ActionId::Primary);
-                }
-            }
-        }
-        if detail {
-            let d = Rect::from_min_max(pos2(list_rect.right(), full.top()), full.max);
-            ui.painter().line_segment([d.left_top(), d.left_bottom()], Stroke::new(1.0, LINE));
-            if let Some(it) = selected {
-                ui.scope_builder(UiBuilder::new().max_rect(d.shrink2(vec2(18.0, 14.0))), |ui| self.draw_detail(ui, it));
-            }
-        }
-    }
-
-    fn paint_row(&self, p: &egui::Painter, r: Rect, it: &Item, compact: bool) {
-        let icon = Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(20.0, 20.0));
-        paint_icon(p, icon, &it.icon, &self.win_cmds);
-        let mut x = icon.right() + 12.0;
-        let right_limit = r.right() - 12.0;
-        let acc_w = if it.accessory.is_empty() || compact && it.accessory.len() > 14 {
-            0.0
-        } else {
-            let g = p.layout_no_wrap(it.accessory.clone(), FontId::proportional(13.0), TEXT3);
-            let w = g.size().x;
-            p.galley(pos2(right_limit - w, r.center().y - g.size().y / 2.0), g, TEXT3);
-            w + 16.0
-        };
-        let max_title = (right_limit - acc_w - x).max(40.0);
-        let title = p.layout(it.title.clone(), FontId::proportional(14.0), TEXT, f32::INFINITY);
-        let title = if title.size().x > max_title {
-            let mut s = it.title.clone();
-            while s.chars().count() > 3 && p.layout_no_wrap(format!("{s}…"), FontId::proportional(14.0), TEXT).size().x > max_title {
-                s.pop();
-            }
-            p.layout_no_wrap(format!("{s}…"), FontId::proportional(14.0), TEXT)
-        } else {
-            title
-        };
-        let tw = title.size().x;
-        p.galley(pos2(x, r.center().y - title.size().y / 2.0), title, TEXT);
-        x += tw + 10.0;
-        if !it.subtitle.is_empty() && (!compact || matches!(it.act, Act::File(_))) {
-            let room = right_limit - acc_w - x;
-            if room > 40.0 {
-                let mut s = it.subtitle.clone();
-                let font = FontId::proportional(13.0);
-                while s.chars().count() > 3 && p.layout_no_wrap(s.clone(), font.clone(), TEXT2).size().x > room {
-                    s.pop();
-                    if !s.ends_with('…') {
-                        s.pop();
-                        s.push('…');
-                    }
-                }
-                let g = p.layout_no_wrap(s, font, TEXT2);
-                p.galley(pos2(x, r.center().y - g.size().y / 2.0), g, TEXT2);
-            }
-        }
-    }
-
-    fn draw_detail(&mut self, ui: &mut egui::Ui, it: &Item) {
-        let meta = |ui: &mut egui::Ui, k: &str, v: &str| {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(k).size(13.0).color(TEXT2));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(egui::RichText::new(v).size(13.0).color(TEXT));
-                });
-            });
-            let r = ui.available_rect_before_wrap();
-            ui.painter().line_segment([pos2(r.left(), r.top()), pos2(r.right(), r.top())], Stroke::new(1.0, LINE));
-            ui.add_space(2.0);
-        };
-        match &it.act {
-            Act::Clip(i) => {
-                let Some(c) = self.data.clipboard.get(*i).cloned() else { return };
-                let kind = clip_kind(&c.text);
-                let h = ui.available_height() - 120.0;
-                egui::ScrollArea::vertical().max_height(h).id_salt("clip_detail").show(ui, |ui| {
-                    if let ClipKind::Color(col) = kind {
-                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 120.0), Sense::hover());
-                        ui.painter().rect_filled(r, CornerRadius::same(10), col);
-                    }
-                    ui.label(egui::RichText::new(&c.text).family(FontFamily::Monospace).size(13.0).color(TEXT));
-                });
-                ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                    let copied = chrono::DateTime::from_timestamp(c.copied_at, 0)
-                        .map(|t| t.with_timezone(&chrono::Local).format("%-d %b %Y at %H:%M").to_string())
-                        .unwrap_or_default();
-                    meta(ui, "Copied", &copied);
-                    meta(ui, "Words", &c.text.split_whitespace().count().to_string());
-                    meta(ui, "Characters", &calc::fmt_num(c.text.chars().count() as f64));
-                    let kind_name = match kind {
-                        ClipKind::Link => "Link",
-                        ClipKind::Color(_) => "Color",
-                        ClipKind::Text => "Text",
-                    };
-                    meta(ui, "Content type", kind_name);
-                    ui.label(egui::RichText::new("Information").size(12.0).color(TEXT2));
-                });
-            }
-            Act::File(p) => {
-                let md = std::fs::metadata(p).ok();
-                ui.add_space(30.0);
-                ui.vertical_centered(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(72.0, 72.0), Sense::hover());
-                    paint_icon(ui.painter(), r, &it.icon, &self.win_cmds);
-                    ui.add_space(8.0);
-                    ui.label(egui::RichText::new(&it.title).size(15.0).color(TEXT));
-                });
-                ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                    if let Some(m) = &md {
-                        if let Ok(t) = m.modified() {
-                            let t: chrono::DateTime<chrono::Local> = t.into();
-                            meta(ui, "Modified", &t.format("%-d %b %Y at %H:%M").to_string());
-                        }
-                        if m.is_file() {
-                            meta(ui, "Size", &human_size(m.len()));
-                        }
-                    }
-                    meta(ui, "Kind", if md.as_ref().map(|m| m.is_dir()).unwrap_or(false) { "Folder" } else { "File" });
-                    meta(ui, "Where", &system::home_relative(p.parent().unwrap_or(p)));
-                    ui.label(egui::RichText::new("Metadata").size(12.0).color(TEXT2));
-                });
-            }
-            Act::Snippet(id) => {
-                let Some(s) = self.data.snippets.iter().find(|s| &s.id == id).cloned() else { return };
-                let (preview, _) = store::expand_snippet(&s.text, &self.data.clipboard, &self.data.snippets, 0);
-                ui.label(egui::RichText::new(preview).family(FontFamily::Monospace).size(13.0).color(TEXT));
-                ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                    meta(ui, "Characters", &s.text.chars().count().to_string());
-                    meta(ui, "Keyword", if s.keyword.is_empty() { "—" } else { &s.keyword });
-                    meta(ui, "Name", &s.name);
-                    ui.label(egui::RichText::new("Information").size(12.0).color(TEXT2));
-                });
-            }
-            Act::Note(id) => {
-                let Some(n) = self.data.notes.iter().find(|n| &n.id == id).cloned() else { return };
-                egui::ScrollArea::vertical().id_salt("note_detail").show(ui, |ui| render_markdown(ui, &n.body));
-            }
-            _ => {}
-        }
-    }
-
-    fn draw_emoji(&mut self, ui: &mut egui::Ui, list: &[(&'static str, &'static str, &'static str)]) {
-        let full = ui.max_rect().shrink2(vec2(14.0, 6.0));
-        let mut clicked = None;
-        ui.scope_builder(UiBuilder::new().max_rect(full), |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                let cols = 8usize;
-                let cell = (ui.available_width() - 4.0) / cols as f32;
-                let mut i = 0;
-                let mut start = 0;
-                while start < list.len() {
-                    let cat = list[start].2;
-                    let end = list[start..].iter().position(|e| e.2 != cat).map(|p| start + p).unwrap_or(list.len());
-                    ui.add_space(4.0);
-                    ui.label(egui::RichText::new(cat).size(12.0).color(TEXT2));
-                    for row in list[start..end].chunks(cols) {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            for (e, _, _) in row {
-                                let (r, resp) = ui.allocate_exact_size(vec2(cell, cell * 0.82), Sense::click());
-                                let rr = r.shrink(3.0);
-                                if i == self.sel {
-                                    ui.painter().rect_filled(rr, CornerRadius::same(10), SELECT);
-                                    ui.painter().rect_stroke(rr, CornerRadius::same(10), Stroke::new(1.5, TEXT2), StrokeKind::Inside);
-                                    if self.sel_moved {
-                                        resp.scroll_to_me(None);
-                                    }
-                                } else {
-                                    ui.painter().rect_filled(rr, CornerRadius::same(10), RAISED);
-                                }
-                                ui.painter().text(rr.center(), Align2::CENTER_CENTER, *e, FontId::proportional(30.0), TEXT);
-                                if resp.clicked() {
-                                    clicked = Some(i);
-                                }
-                                i += 1;
-                            }
-                        });
-                    }
-                    start = end;
-                }
-                if list.is_empty() {
-                    ui.add_space(70.0);
-                    ui.vertical_centered(|ui| ui.label(egui::RichText::new("No Emoji Found").size(14.0).color(TEXT2)));
-                }
-            });
-        });
-        self.sel_moved = false;
-        if let Some(i) = clicked {
-            self.sel = i;
-        }
-    }
-
-    fn draw_note_editor(&mut self, ui: &mut egui::Ui, id: &str) {
-        let Some(pos) = self.data.notes.iter().position(|n| n.id == id) else {
-            self.back();
-            return;
-        };
-        let r = ui.max_rect().shrink2(vec2(22.0, 14.0));
-        ui.scope_builder(UiBuilder::new().max_rect(r), |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                let resp = ui.add(
-                    TextEdit::multiline(&mut self.data.notes[pos].body)
-                        .id(Id::new("note_body"))
-                        .frame(false)
-                        .font(FontId::proportional(15.0))
-                        .text_color(TEXT)
-                        .hint_text("Start writing…")
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(14),
-                );
-                if self.focus_search {
-                    resp.request_focus();
-                    self.focus_search = false;
-                }
-                if resp.changed() {
-                    self.data.notes[pos].modified = store::now();
-                    self.dirty = true;
-                }
-            });
-        });
-    }
-
-    fn draw_form(&mut self, ui: &mut egui::Ui) {
-        let r = ui.max_rect().shrink2(vec2(40.0, 18.0));
-        let is_snippet = self.view == View::CreateSnippet;
-        let focus = std::mem::take(&mut self.focus_search);
-        ui.scope_builder(UiBuilder::new().max_rect(r), |ui| {
-            let label_w = 110.0;
-            let row = |ui: &mut egui::Ui, label: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
-                ui.horizontal_top(|ui| {
-                    let (lr, _) = ui.allocate_exact_size(vec2(label_w, 24.0), Sense::hover());
-                    ui.painter().text(lr.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, label, FontId::proportional(13.0), TEXT2);
-                    add(ui);
-                });
-                ui.add_space(8.0);
-            };
-            let w = r.width() - label_w - 20.0;
-            row(ui, "Name", &mut |ui| {
-                let resp = ui.add(TextEdit::singleline(&mut self.form.name).desired_width(w).hint_text(if is_snippet { "Snippet name" } else { "Quicklink name" }));
-                if focus {
-                    resp.request_focus();
-                }
-            });
-            if is_snippet {
-                row(ui, "Snippet", &mut |ui| {
-                    ui.add(TextEdit::multiline(&mut self.form.text).desired_width(w).desired_rows(6).font(FontId::monospace(13.0)));
-                });
-                row(ui, "Keyword", &mut |ui| {
-                    ui.add(TextEdit::singleline(&mut self.form.keyword).desired_width(w).hint_text("Optional, e.g. !sig"));
-                });
-                ui.horizontal(|ui| {
-                    ui.add_space(label_w);
-                    ui.label(
-                        egui::RichText::new("Placeholders: {clipboard} {cursor} {date} {time} {datetime} {uuid} {snippet name=\"…\"}")
-                            .size(12.0)
-                            .color(TEXT3),
-                    );
-                });
-            } else {
-                row(ui, "Link", &mut |ui| {
-                    ui.add(TextEdit::singleline(&mut self.form.text).desired_width(w).hint_text("https://example.com/search?q={argument}"));
-                });
-                ui.horizontal(|ui| {
-                    ui.add_space(label_w);
-                    ui.label(
-                        egui::RichText::new("Add {argument name=\"…\"} where typed text should go. Links, files and folders work.")
-                            .size(12.0)
-                            .color(TEXT3),
-                    );
-                });
-            }
-            if !self.form.error.is_empty() {
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(label_w);
-                    ui.label(egui::RichText::new(&self.form.error).size(13.0).color(ERROR));
-                });
-            }
-        });
-    }
-
-    fn draw_actions(&mut self, ctx: &egui::Context, full: Rect, item: &Item) {
-        let acts = App::actions_for(item);
-        let w = 300.0;
-        let h = 44.0 + acts.len() as f32 * 34.0;
-        let r = Rect::from_min_size(pos2(full.right() - w - 10.0, full.bottom() - FOOTER_H - h - 6.0), vec2(w, h));
-        let mut run = None;
-        egui::Area::new(Id::new("actions")).fixed_pos(r.min).order(egui::Order::Foreground).show(ctx, |ui| {
-            let p = ui.painter();
-            p.rect_filled(r.expand(1.0), CornerRadius::same(12), LINE);
-            p.rect_filled(r, CornerRadius::same(11), RAISED);
-            ui.scope_builder(UiBuilder::new().max_rect(r.shrink(6.0)), |ui| {
-                ui.label(egui::RichText::new(&item.title).size(12.0).color(TEXT2));
-                ui.add_space(2.0);
-                for (i, (label, key, id)) in acts.iter().enumerate() {
-                    let (rr, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
-                    if i == self.action_sel {
-                        ui.painter().rect_filled(rr, CornerRadius::same(6), SELECT);
-                    }
-                    let col = if *id == ActionId::Delete || *id == ActionId::ClearAll { ERROR } else { TEXT };
-                    ui.painter().text(rr.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, *label, FontId::proportional(13.0), col);
-                    ui.painter().text(rr.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, *key, FontId::proportional(12.0), TEXT2);
-                    if resp.clicked() {
-                        run = Some(*id);
-                    }
-                }
-            });
-        });
-        if let Some(id) = run {
-            self.actions_open = false;
-            let it = item.clone();
-            self.run(&it, id);
-        }
-    }
-}
-
-fn paint_calc(p: &egui::Painter, r: Rect, it: &Item) {
-    let half = r.width() / 2.0;
-    let (l_label, r_label) = it.accessory.split_once('|').unwrap_or(("", ""));
-    let fit = |s: &str, max: f32| -> (String, f32) {
-        let mut size = 26.0;
-        while size > 13.0 && p.layout_no_wrap(s.into(), FontId::proportional(size), TEXT).size().x > max {
-            size -= 1.0;
-        }
-        (s.into(), size)
-    };
-    for (i, (text, label)) in [(it.title.as_str(), l_label), (it.subtitle.as_str(), r_label)].iter().enumerate() {
-        let cx = r.left() + half * (i as f32 + 0.5);
-        let (t, size) = fit(text, half - 40.0);
-        p.text(pos2(cx, r.top() + 38.0), Align2::CENTER_CENTER, t, FontId::proportional(size), TEXT);
-        let mut lab: String = label.to_string();
-        if lab.chars().count() > 44 {
-            lab = lab.chars().take(42).collect::<String>() + "…";
-        }
-        let lr = Rect::from_center_size(pos2(cx, r.top() + 74.0), vec2((lab.len() as f32 * 6.5 + 18.0).min(half - 20.0), 20.0));
-        p.rect_filled(lr, CornerRadius::same(10), KEY_FILL);
-        p.text(lr.center(), Align2::CENTER_CENTER, lab, FontId::proportional(11.5), TEXT2);
-    }
-    let c = r.center() - vec2(0.0, 10.0);
-    p.circle_filled(c, 13.0, KEY_FILL);
-    p.text(c, Align2::CENTER_CENTER, "→", FontId::proportional(14.0), TEXT);
 }
 
 fn title_case(s: &str) -> String {
@@ -1822,27 +1187,5 @@ fn human_size(b: u64) -> String {
         format!("{b} bytes")
     } else {
         format!("{v:.1} {}", units[i])
-    }
-}
-
-/// Very small markdown view: headings, bullets, tasks and plain lines.
-fn render_markdown(ui: &mut egui::Ui, body: &str) {
-    for line in body.lines() {
-        let t = line.trim_end();
-        if let Some(h) = t.strip_prefix("# ") {
-            ui.label(egui::RichText::new(h).size(20.0).strong().color(TEXT));
-        } else if let Some(h) = t.strip_prefix("## ") {
-            ui.label(egui::RichText::new(h).size(17.0).strong().color(TEXT));
-        } else if let Some(x) = t.strip_prefix("- [x] ").or_else(|| t.strip_prefix("- [X] ")) {
-            ui.label(egui::RichText::new(format!("☑ {x}")).size(14.0).color(TEXT2).strikethrough());
-        } else if let Some(x) = t.strip_prefix("- [ ] ") {
-            ui.label(egui::RichText::new(format!("☐ {x}")).size(14.0).color(TEXT));
-        } else if let Some(x) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
-            ui.label(egui::RichText::new(format!("•  {x}")).size(14.0).color(TEXT));
-        } else if t.is_empty() {
-            ui.add_space(6.0);
-        } else {
-            ui.label(egui::RichText::new(t).size(14.0).color(TEXT));
-        }
     }
 }

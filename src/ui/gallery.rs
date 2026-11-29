@@ -69,6 +69,7 @@ impl eframe::App for Gallery {
                     let r = framed(ui, 560.0, 56.0);
                     search_line(
                         ui,
+                        egui::Id::new("gallery-search"),
                         r,
                         Some(Scope { module: Module::Clipboard, label: "Clipboard" }),
                         &mut self.query,
