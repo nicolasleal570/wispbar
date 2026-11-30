@@ -1,3 +1,8 @@
 /target
 .DS_Store
 /dist
+
+# local working files: design sources, exports, assistant scratch
+/.atl/
+/Claude outputs/
+/design/
