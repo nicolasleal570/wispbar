@@ -472,6 +472,19 @@ pub fn set_open_at_login(on: bool) -> Result<(), String> {
     std::fs::write(&path, plist).map_err(|e| e.to_string())
 }
 
+/// Another Wispbar.app is already running (say, one started at login and one opened by hand).
+/// Only one can hold the shortcuts, so this one should quit. Builds outside an app bundle
+/// (cargo run) have no bundle identifier and never count.
+pub fn another_instance_running() -> bool {
+    use objc2_app_kit::NSRunningApplication;
+    let me = NSRunningApplication::currentApplication();
+    let Some(id) = me.bundleIdentifier() else { return false };
+    let pid = me.processIdentifier();
+    NSRunningApplication::runningApplicationsWithBundleIdentifier(&id)
+        .iter()
+        .any(|a| a.processIdentifier() != pid && !a.isTerminated())
+}
+
 /// Whether Wispbar is the active app (its window has the keyboard).
 pub fn is_active() -> bool {
     MainThreadMarker::new().map(|mtm| NSApplication::sharedApplication(mtm).isActive()).unwrap_or(true)

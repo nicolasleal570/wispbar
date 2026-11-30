@@ -36,6 +36,11 @@ fn main() -> eframe::Result<()> {
             std::process::exit(0);
         }
     }
+    // one Wispbar at a time: a second copy couldn't get the shortcuts, so it steps aside
+    if !args.iter().any(|a| a == "--screenshot" || a == "--gallery") && platform::another_instance_running() {
+        eprintln!("Wispbar is already running");
+        return Ok(());
+    }
     if args.iter().any(|a| a == "--gallery") {
         return ui::gallery::run();
     }

@@ -96,3 +96,7 @@ pub fn screen_areas() -> Vec<(f64, f64, f64, f64)> {
 pub fn paste_in_app_behind() -> Result<(), String> {
     Err("Pasting works on macOS".into())
 }
+
+pub fn another_instance_running() -> bool {
+    false
+}
