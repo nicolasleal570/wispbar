@@ -9,12 +9,13 @@ Open apps and files, search your clipboard history, paste snippets, snap windows
 [![macOS 12+](https://img.shields.io/badge/macOS-12%2B-C5F06A?labelColor=101113&logo=apple&logoColor=white)](#requirements)
 [![Homebrew](https://img.shields.io/badge/brew-nicolasleal570%2Ftap%2Fwispbar-C5F06A?labelColor=101113&logo=homebrew&logoColor=white)](#install)
 [![Built with Rust](https://img.shields.io/badge/built%20with-Rust-C5F06A?labelColor=101113&logo=rust&logoColor=white)](#build-from-source)
+[![MIT License](https://img.shields.io/badge/license-MIT-C5F06A?labelColor=101113)](LICENSE)
 
 <img src="assets/readme/social-preview.png" width="860" alt="Wispbar, a keyboard-first launcher for macOS, showing its search line with suggestions and commands">
 
 </div>
 
-Wispbar is a fast, native **launcher for macOS**, a lightweight alternative to **Spotlight**, **Raycast** and **Alfred**. Press <kbd>⌘</kbd> <kbd>Space</kbd>, type a few letters, press <kbd>↵</kbd>. It brings together tools you would otherwise install one by one:
+Wispbar is a fast, native, open-source **launcher for macOS**, a lightweight alternative to **Spotlight**, **Raycast** and **Alfred**. Press <kbd>⌘</kbd> <kbd>Space</kbd>, type a few letters, press <kbd>↵</kbd>. It brings together tools you would otherwise install one by one:
 
 - **App launcher and file search**: apps, folders and files in Desktop, Documents and Downloads
 - **Clipboard history manager**: everything you copy, searchable, with previews
@@ -37,6 +38,7 @@ It runs in the background with no Dock icon, needs no account, and keeps your da
 - [Requirements](#requirements)
 - [Build from source](#build-from-source)
 - [FAQ](#faq)
+- [License](#license)
 
 ## Install
 
@@ -162,7 +164,7 @@ Wispbar is written in Rust with [egui](https://github.com/emilk/egui) for the in
 ## FAQ
 
 **Is Wispbar free?**
-Yes.
+Yes. It's free and open source under the [MIT License](LICENSE).
 
 **Can Wispbar replace Spotlight?**
 For opening apps and files, yes: give Wispbar <kbd>⌘</kbd> <kbd>Space</kbd> and turn off Spotlight's shortcut. Wispbar searches file names, not file contents.
@@ -178,3 +180,7 @@ Releases are signed with Wispbar's own certificate and are not yet notarized by 
 
 **How do I uninstall it?**
 `brew uninstall --zap wispbar` removes the app and its data. Without Homebrew, quit Wispbar from the menu bar, delete `/Applications/Wispbar.app` and `~/Library/Application Support/Wispbar`.
+
+## License
+
+Wispbar is open source under the [MIT License](LICENSE). Use it, change it and share it; keep the copyright notice.
