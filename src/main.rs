@@ -421,6 +421,8 @@ struct App {
     kb_rows: usize,
     /// A recorded shortcut another command already uses: (command, shortcut, the other command), waiting for Replace or Cancel.
     conflict: Option<(String, String, String)>,
+    /// Shortcuts macOS refused last time (another app has them); retried while Settings or setup is open.
+    refused: Vec<String>,
     /// Where the update check stands, and when it last ran.
     update: updater::UpdateState,
     update_checked: Option<Instant>,
@@ -543,6 +545,7 @@ impl App {
             kb_moved: false,
             kb_rows: 0,
             conflict: None,
+            refused: vec![],
             update: updater::UpdateState::Idle,
             update_checked: None,
             files_started: true,
@@ -606,9 +609,21 @@ impl App {
         platform::set_menu_bar(self.data.prefs.menu_bar && self.shot.is_none(), self.data.hotkeys.get("toggle").map(String::as_str));
         self.shortcut_note = if failed.is_empty() {
             None
+        } else if failed.iter().any(|f| f == "cmd+space") && self.status.spotlight != Some(false) {
+            Some("Spotlight still has ⌘Space. Turn its shortcut off in Keyboard Shortcuts, or pick another; Wispbar takes it as soon as it's free.".into())
         } else {
-            Some(format!("macOS refused {}. Another app may be using it.", failed.iter().map(|f| screens::spec_label(f)).collect::<Vec<_>>().join(", ")))
+            Some(format!(
+                "macOS refused {}. Another app (Spotlight, Raycast, Alfred…) may be using it; Wispbar takes it as soon as it's free.",
+                failed.iter().map(|f| screens::spec_label(f)).collect::<Vec<_>>().join(", ")
+            ))
         };
+        let toggle = self.data.hotkeys.get("toggle").cloned().unwrap_or_default();
+        if failed.contains(&toggle) && toggle != "alt+space" {
+            if let Some(n) = &mut self.shortcut_note {
+                n.push_str(" Until then, ⌥Space opens Wispbar.");
+            }
+        }
+        self.refused = failed;
     }
 
     /// The system-wide shortcuts to register: what each saved shortcut does.

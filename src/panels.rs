@@ -86,6 +86,10 @@ impl App {
                 self.start_file_index();
             }
         }
+        // a shortcut another app held (Spotlight's ⌘Space) is taken as soon as it's switched off there
+        if !self.refused.is_empty() && self.recording.is_none() {
+            self.apply_hotkeys();
+        }
         self.status.checked = Some(Instant::now());
         self.ctx.request_repaint_after(Duration::from_millis(1600));
     }
