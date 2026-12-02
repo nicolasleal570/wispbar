@@ -631,6 +631,16 @@ impl App {
         self.refused = failed;
     }
 
+    /// The launcher's shortcut while Settings or onboarding is open. The last onboarding step asks
+    /// for it, so there it finishes setup; Settings gives way to the launcher, like Open Wispbar.
+    fn toggle_pressed(&mut self) {
+        match self.panel {
+            Some(Panel::Onboarding(screens::LAST_STEP)) => self.finish_onboarding(),
+            Some(Panel::Settings(_)) => self.leave_panel(true),
+            _ => {}
+        }
+    }
+
     /// The system-wide shortcuts to register: what each saved shortcut does.
     fn hotkey_bindings(&self) -> Vec<(String, platform::HotkeyAction)> {
         let modules = ["clipboard", "emoji", "files", "notes", "snippets", "quicklinks", "windows"];
@@ -1528,12 +1538,7 @@ impl App {
                     self.hidden_at = None;
                     self.focus_search = true;
                 }
-                platform::Signal::TogglePressed => {
-                    // the last onboarding step asks for the shortcut: pressing it finishes setup
-                    if self.panel == Some(Panel::Onboarding(screens::LAST_STEP)) {
-                        self.finish_onboarding();
-                    }
-                }
+                platform::Signal::TogglePressed => self.toggle_pressed(),
                 platform::Signal::MenuOpen => {
                     if self.panel.is_some() {
                         self.leave_panel(true);

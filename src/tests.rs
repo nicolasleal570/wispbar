@@ -619,6 +619,25 @@ fn closing_onboarding_marks_it_done() {
     assert_eq!(a.panel, None);
 }
 
+#[test]
+fn launcher_shortcut_leaves_settings_for_the_launcher() {
+    let mut a = app();
+    a.enter_panel(Panel::Settings(2));
+    a.go(View::Clipboard);
+    a.toggle_pressed();
+    assert_eq!(a.panel, None);
+    assert_eq!(a.view, View::Root);
+
+    a.data.onboarded = false;
+    a.enter_panel(Panel::Onboarding(1));
+    a.toggle_pressed();
+    assert_eq!(a.panel, Some(Panel::Onboarding(1)), "only the last step takes the shortcut");
+    a.enter_panel(Panel::Onboarding(screens::LAST_STEP));
+    a.toggle_pressed();
+    assert!(a.data.onboarded);
+    assert_eq!(a.panel, None);
+}
+
 // ---------- motion ----------
 
 #[test]
