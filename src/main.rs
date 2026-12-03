@@ -1057,8 +1057,7 @@ impl App {
                 self.form.keyword = s.keyword;
                 self.form.editing = Some(id);
             }
-            (Act::Quicklink(id, arg), ActionId::Delete) => {
-                let _ = arg;
+            (Act::Quicklink(id, _), ActionId::Delete) => {
                 self.data.quicklinks.retain(|l| l.id != id);
                 self.dirty = true;
                 self.toast("Quicklink deleted", true);
