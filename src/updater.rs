@@ -171,9 +171,22 @@ pub fn install(release: &Release) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&old);
     let _ = std::fs::remove_dir_all(&work);
 
-    // reopen once this process is gone
-    let script = format!("while kill -0 {} 2>/dev/null; do sleep 0.2; done; /usr/bin/open {:?}", std::process::id(), s(&bundle));
-    std::process::Command::new("/bin/sh").args(["-c", &script]).spawn().map_err(|e| e.to_string())?;
+    // Reopen once this process is gone. The pid and the bundle path go in as positional
+    // arguments, never inside the script: `{:?}` is Rust's quoting, and `sh` still expands `$` and
+    // backticks inside double quotes, so a folder named `$HOME` or one with a backtick would break
+    // the reopen (and could run whatever the name says).
+    let pid = std::process::id().to_string();
+    let bundle_arg = s(&bundle);
+    std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; /usr/bin/open \"$2\"",
+            "sh",
+            pid.as_str(),
+            bundle_arg.as_str(),
+        ])
+        .spawn()
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
