@@ -1218,7 +1218,12 @@ impl App {
                 if f.text.chars().count() > 65_536 {
                     return fail(self, 1, "Snippet length limit exceeded".into());
                 }
-                if let Some(other) = self.data.snippets.iter().find(|s| !kw.is_empty() && s.keyword == kw && Some(&s.id) != f.editing.as_ref()) {
+                // The root search compares keywords trimmed and lowercased, so the duplicate check has
+                // to do the same: otherwise "!Bye" and "!bye" can both be saved and both expand.
+                let key = kw.to_lowercase();
+                if let Some(other) = self.data.snippets.iter().find(|s| {
+                    !kw.is_empty() && s.keyword.trim().to_lowercase() == key && Some(&s.id) != f.editing.as_ref()
+                }) {
                     let msg = format!("“{kw}” already expands “{}”", other.name);
                     return fail(self, 2, msg);
                 }

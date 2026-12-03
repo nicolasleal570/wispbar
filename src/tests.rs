@@ -235,6 +235,13 @@ fn a_new_snippet_cant_take_a_used_keyword() {
     assert_eq!(a.view, View::CreateSnippet);
     assert_eq!(a.form.error_field, 2);
     assert!(a.form.error.contains("Sign-off"));
+
+    // Same keyword in a different case: the search is case-insensitive, so this is a conflict too.
+    a.form.keyword = "!Bye".into();
+    press(&mut a, Key::Enter, CMD);
+    assert_eq!(a.view, View::CreateSnippet, "a different case is still taken");
+    assert_eq!(a.form.error_field, 2);
+    assert!(a.form.error.contains("Sign-off"));
 }
 
 #[test]
