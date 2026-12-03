@@ -288,8 +288,11 @@ pub fn compute(cmd: &WinCmd, app: &str, win: R, screens: &[R], s: &Settings, st:
         Kind::MaxHeight => R::new(win.x, area.y, win.w, area.h),
         Kind::MaxWidth => R::new(area.x, win.y, area.w, win.h),
         Kind::Smaller => {
-            let w = (win.w - 2.0 * s.step).max(screen.w * SMALLEST);
-            let h = (win.h - 2.0 * s.step).max(screen.h * SMALLEST);
+            // The floor is a minimum size, not a size to snap up to: a window already under it must
+            // keep shrinking (or stay), never grow. Without the `.min(win.*)` clamp a 300-px window on
+            // a 2560-px screen jumped to 640.
+            let w = (win.w - 2.0 * s.step).max(screen.w * SMALLEST).min(win.w);
+            let h = (win.h - 2.0 * s.step).max(screen.h * SMALLEST).min(win.h);
             R::new(win.x + (win.w - w) / 2.0, win.y + (win.h - h) / 2.0, w, h)
         }
         Kind::Larger => {
@@ -352,6 +355,17 @@ mod tests {
         assert_eq!(b.w, 800.0);
         let c = compute(left, "A", b, &[screen], &SETTINGS, &mut st).unwrap();
         assert_eq!(c.w, 400.0);
+    }
+
+    #[test]
+    fn smaller_never_grows_a_window() {
+        let cmds = commands();
+        let cmd = cmds.iter().find(|c| c.key == "makeSmaller").unwrap();
+        let screen = R::new(0.0, 0.0, 2560.0, 1440.0);
+        let win = R::new(100.0, 100.0, 300.0, 200.0);
+        let r = compute(cmd, "A", win, &[screen], &SETTINGS, &mut State::default()).unwrap();
+        assert!(r.w <= win.w, "width grew from {} to {}", win.w, r.w);
+        assert!(r.h <= win.h, "height grew from {} to {}", win.h, r.h);
     }
 
     #[test]
