@@ -203,12 +203,9 @@ pub fn watch_clipboard(ctx: eframe::egui::Context) -> Receiver<String> {
     rx
 }
 
-pub fn open(target: &str) {
-    let _ = Command::new("open").arg(target).spawn();
-}
-
-pub fn open_path(p: &Path) {
-    let _ = Command::new("open").arg(p).spawn();
+/// Opens anything `open` accepts: a URL, an app name, or a path.
+pub fn open(t: impl AsRef<std::ffi::OsStr>) {
+    let _ = Command::new("open").arg(t.as_ref()).spawn();
 }
 
 pub fn reveal(p: &Path) {

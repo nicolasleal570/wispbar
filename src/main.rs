@@ -1015,12 +1015,12 @@ impl App {
                 self.copy_and_close(&p.display().to_string(), "path")
             }
             (Act::App(p), _) => {
-                system::open_path(&p);
+                system::open(&p);
                 self.toast(format!("Opened {}", item.title), true);
             }
             (Act::File(p), ActionId::Secondary) => system::reveal(&p),
             (Act::File(p), _) => {
-                system::open_path(&p);
+                system::open(&p);
                 self.toast(format!("Opened {}", item.title), true);
             }
             (Act::Calc(v), _) => self.copy_and_close(&v, "answer"),
