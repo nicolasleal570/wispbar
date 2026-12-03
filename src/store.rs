@@ -456,5 +456,9 @@ mod tests {
     fn quicklink_fill() {
         assert_eq!(fill_quicklink("https://x.com/?q={argument name=\"q\"}", "a b"), "https://x.com/?q=a%20b");
         assert_eq!(quicklink_argument("https://x.com/?q={argument name=\"q\"}").as_deref(), Some("q"));
+        // Everything after the placeholder survives, which the old hand-built preview dropped.
+        assert_eq!(fill_quicklink("https://x.com/search?q={query}&lang=en", "rust"), "https://x.com/search?q=rust&lang=en");
+        // Files and folders are not URL-encoded: `my app` is the path that opens.
+        assert_eq!(fill_quicklink("/Applications/my app.app", ""), "/Applications/my app.app");
     }
 }

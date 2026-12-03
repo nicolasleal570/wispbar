@@ -14,9 +14,12 @@ impl App {
     pub(crate) fn draw_quicklink_arg(&mut self, ui: &mut egui::Ui, body: Rect, id: &str) {
         let Some(link) = self.data.quicklinks.iter().find(|l| l.id == id).cloned() else { return };
         let arg = self.arg.trim().to_string();
-        let template = link.link.split("://").nth(1).unwrap_or(&link.link).to_string();
-        let base = template.split('{').next().unwrap_or(&template).to_string();
-        let filled = if arg.is_empty() { String::new() } else { store::url_encode(&arg) };
+        // The preview is built by the same function that opens the link, so it cannot drift from what
+        // Enter does. The old hand-built version dropped everything after the placeholder and encoded
+        // values that `fill_quicklink` leaves alone for files and folders.
+        let filled = store::fill_quicklink(&link.link, &arg);
+        // The scheme is noise on a ledger line.
+        let preview = filled.split("://").nth(1).unwrap_or(&filled).to_string();
         let mut copy = false;
         ui.scope_builder(UiBuilder::new().max_rect(body), |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -31,15 +34,9 @@ impl App {
             let cy = line_r.center().y;
             let key_x = line_r.right() - S4 - key_width(p, "↵");
             paint_key(p, pos2(key_x, cy), "↵", KeyTone::Accent);
-            let right_text = if filled.is_empty() { "type a value".to_string() } else { filled.clone() };
-            let right_color = if filled.is_empty() { TEXT3 } else { ACCENT };
-            let gr = line(p, &right_text, mono(13.0), right_color, line_r.width() * 0.45);
-            let rx = key_x - S3 - gr.size().x;
-            p.galley(pos2(rx, cy - gr.size().y / 2.0), gr, right_color);
-            let gl = line(p, &base, mono(13.0), TEXT2, (rx - line_r.left() - S4 - 40.0).max(60.0));
-            let lw = gl.size().x;
-            p.galley(pos2(line_r.left() + S4, cy - gl.size().y / 2.0), gl, TEXT2);
-            leader(p, line_r.left() + S4 + lw + S3, rx - S3, cy + 1.0, LEADER);
+            let color = if arg.is_empty() { TEXT3 } else { TEXT2 };
+            let gl = line(p, &preview, mono(13.0), color, (key_x - S3 - line_r.left() - S4).max(60.0));
+            p.galley(pos2(line_r.left() + S4, cy - gl.size().y / 2.0), gl, color);
 
             let (r, _) = ui.allocate_exact_size(vec2(w, SECTION_H), Sense::hover());
             paint_section(ui.painter(), r, "Or");
