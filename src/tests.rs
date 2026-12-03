@@ -225,6 +225,27 @@ fn editing_a_snippet_changes_it_in_place() {
 }
 
 #[test]
+fn an_empty_note_is_not_kept_when_the_editor_is_left_another_way() {
+    let mut a = app();
+    let before = a.data.notes.len();
+    a.create_note();
+    assert_eq!(a.data.notes.len(), before + 1, "the note exists while it is being written");
+    // The reset path (⌘Space, the 90-second reset), not Esc.
+    a.reset_to_root();
+    assert_eq!(a.data.notes.len(), before, "an empty note is dropped");
+
+    a.create_note();
+    if let View::NoteEdit(id) = &a.view {
+        let id = id.clone();
+        if let Some(n) = a.data.notes.iter_mut().find(|n| n.id == id) {
+            n.body = "kept".into();
+        }
+    }
+    a.reset_to_root();
+    assert_eq!(a.data.notes.len(), before + 1, "a note with text is kept");
+}
+
+#[test]
 fn a_new_snippet_cant_take_a_used_keyword() {
     let mut a = app();
     a.go(View::CreateSnippet);

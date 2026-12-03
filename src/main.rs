@@ -692,7 +692,21 @@ impl App {
         self.focus_search = true;
     }
 
+    /// An empty note is not kept. This runs on every way out of the note editor, not just Esc:
+    /// clicking another app, ⌘W, ⌘Space and the 90-second reset all leave through here.
+    fn drop_empty_note(&mut self) {
+        if let View::NoteEdit(id) = &self.view {
+            let id = id.clone();
+            let before = self.data.notes.len();
+            self.data.notes.retain(|n| n.id != id || !n.body.trim().is_empty());
+            if self.data.notes.len() != before {
+                self.dirty = true;
+            }
+        }
+    }
+
     fn back(&mut self) {
+        self.drop_empty_note();
         if let Some(v) = self.stack.pop() {
             self.expanded = View::expands(&v);
             self.view = v;
@@ -1629,6 +1643,7 @@ impl App {
     }
 
     fn reset_to_root(&mut self) {
+        self.drop_empty_note();
         self.view = View::Root;
         self.stack.clear();
         self.query.clear();
@@ -1709,12 +1724,6 @@ impl App {
         }
         if self.view.is_form() {
             if consume(Key::Escape, Modifiers::NONE) {
-                if let View::NoteEdit(id) = &self.view {
-                    let id = id.clone();
-                    // an empty new note isn't kept
-                    self.data.notes.retain(|n| n.id != id || !n.body.trim().is_empty());
-                    self.dirty = true;
-                }
                 self.back();
             } else if consume(Key::Enter, Modifiers::COMMAND) {
                 self.save_form();
