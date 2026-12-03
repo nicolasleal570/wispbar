@@ -46,12 +46,18 @@ fn lex(s: &str) -> Option<Vec<Tok>> {
                     && c.get(i + 4).map(|x| !x.is_ascii_digit()).unwrap_or(true)
                 {
                     i += 1; // thousands separator
-                } else if (d == 'e' || d == 'E')
-                    && c.get(i + 1).map(|x| x.is_ascii_digit() || *x == '-' || *x == '+').unwrap_or(false)
-                    && c.get(i + 1).map(|x| x.is_ascii_digit()).unwrap_or(false)
-                {
+                } else if (d == 'e' || d == 'E') && c.get(i + 1).map(|x| x.is_ascii_digit()).unwrap_or(false) {
                     t.push('e');
                     i += 1;
+                } else if (d == 'e' || d == 'E')
+                    && c.get(i + 1).map(|x| *x == '-' || *x == '+').unwrap_or(false)
+                    && c.get(i + 2).map(|x| x.is_ascii_digit()).unwrap_or(false)
+                {
+                    // 1e-3: the sign is part of the exponent. The digit-only branch above cannot
+                    // take it, so it is kept here and both characters are consumed.
+                    t.push('e');
+                    t.push(c[i + 1]);
+                    i += 2;
                 } else {
                     break;
                 }
@@ -531,6 +537,8 @@ mod tests {
         assert_eq!(out("100 + 10%"), "110");
         assert_eq!(out("20% of 50"), "10");
         assert_eq!(out("2^10"), "1,024");
+        assert_eq!(out("2e3*1"), "2,000");
+        assert_eq!(out("1e-3*2"), "0.002");
         assert_eq!(out("sqrt 16"), "4");
         assert_eq!(out("(1+2)*3"), "9");
         assert_eq!(out("1/3"), "0.3333333333");
